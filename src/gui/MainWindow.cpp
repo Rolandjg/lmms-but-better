@@ -1548,6 +1548,7 @@ void MainWindow::updateFunMode()
 	// has no rise, so it stays still.
 	const float recentMin = *std::min_element(std::begin(m_bassHistory), std::end(m_bassHistory));
 	const float riseDb = 20.0f * std::log10((level + 1e-4f) / (recentMin + 1e-4f));
+
 	if (level > 0.05f && riseDb > 1.2f)
 	{
 		// every detected hit moves the window visibly; quieter bass shakes less
@@ -1556,27 +1557,28 @@ void MainWindow::updateFunMode()
 		// count this rise once, so a hit spread over several frames doesn't keep re-triggering
 		std::fill(std::begin(m_bassHistory), std::end(m_bassHistory), level);
 	}
+
 	m_bassHistory[m_bassHistoryPos] = level;
 	m_bassHistoryPos = (m_bassHistoryPos + 1) % std::size(m_bassHistory);
 	m_shake *= 0.80f; // ~100 ms decay at 60 fps
+					  //
 	if (m_shake < 0.05f) { m_shake = 0.0f; }
 
 	// the splitter may have laid the workspace out again since the last frame
 	const QPoint pos = m_workspace->pos();
+
 	if (m_shakeOffset == QPoint() || pos != m_shakeBase + m_shakeOffset) { m_shakeBase = pos; }
 
 	constexpr float MaxPx = 2.5f;
 	const auto jitter = [] { return static_cast<float>(std::rand()) / RAND_MAX * 2.0f - 1.0f; };
 	const QPoint offset(qRound(m_shake * MaxPx * jitter() * 0.6f), qRound(m_shake * MaxPx * (0.5f + 0.5f * jitter())));
+
 	if (offset != m_shakeOffset)
 	{
 		m_shakeOffset = offset;
 		m_workspace->move(m_shakeBase + offset);
 	}
 }
-
-
-
 
 
 void MainWindow::showTool( QAction * _idx )
