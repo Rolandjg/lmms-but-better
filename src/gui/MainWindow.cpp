@@ -24,6 +24,10 @@
 
 #include "MainWindow.h"
 
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCryptographicHash>
@@ -51,6 +55,7 @@
 #include "FileDialog.h"
 #include "Metronome.h"
 #include "MidiCapture.h"
+#include "Mixer.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
@@ -232,6 +237,7 @@ MainWindow::MainWindow() :
 	setCentralWidget( main_widget );
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
+	setFunMode(ConfigManager::inst()->value("ui", "funmode", "0").toInt());
 
 	// Same default as the setup dialog, or a config without the key has autosave silently off
 	if (ConfigManager::inst()->value("ui", "enableautosave", "1").toInt())
@@ -1512,6 +1518,61 @@ void MainWindow::keyReleaseEvent( QKeyEvent * _ke )
 void MainWindow::timerEvent( QTimerEvent * _te)
 {
 	emit periodicUpdate();
+	updateFunMode();
+}
+
+
+
+
+void MainWindow::setFunMode(bool enabled)
+{
+	m_funMode = enabled;
+	if (!enabled && m_workspace && m_shakeOffset != QPoint())
+	{
+		m_workspace->move(m_shakeBase);
+		m_shakeOffset = QPoint();
+	}
+	m_shake = 0.0f;
+}
+
+
+
+
+void MainWindow::updateFunMode()
+{
+	if (!m_funMode || !m_workspace) { return; }
+
+	const float level = Engine::mixer()->bassLevel();
+	// A hit is a rise over the quietest level of the last ~80 ms, measured in dB so it works the same for a
+	// quiet bass and one sitting at full scale (where a new note only adds a couple of dB). Sustained bass
+	// has no rise, so it stays still.
+	const float recentMin = *std::min_element(std::begin(m_bassHistory), std::end(m_bassHistory));
+	const float riseDb = 20.0f * std::log10((level + 1e-4f) / (recentMin + 1e-4f));
+	if (level > 0.05f && riseDb > 1.2f)
+	{
+		// every detected hit moves the window visibly; quieter bass shakes less
+		const float strength = std::min(1.0f, 0.5f + riseDb / 8.0f) * std::min(1.0f, level / 0.3f);
+		m_shake = std::max(m_shake, strength);
+		// count this rise once, so a hit spread over several frames doesn't keep re-triggering
+		std::fill(std::begin(m_bassHistory), std::end(m_bassHistory), level);
+	}
+	m_bassHistory[m_bassHistoryPos] = level;
+	m_bassHistoryPos = (m_bassHistoryPos + 1) % std::size(m_bassHistory);
+	m_shake *= 0.80f; // ~100 ms decay at 60 fps
+	if (m_shake < 0.05f) { m_shake = 0.0f; }
+
+	// the splitter may have laid the workspace out again since the last frame
+	const QPoint pos = m_workspace->pos();
+	if (m_shakeOffset == QPoint() || pos != m_shakeBase + m_shakeOffset) { m_shakeBase = pos; }
+
+	constexpr float MaxPx = 2.5f;
+	const auto jitter = [] { return static_cast<float>(std::rand()) / RAND_MAX * 2.0f - 1.0f; };
+	const QPoint offset(qRound(m_shake * MaxPx * jitter() * 0.6f), qRound(m_shake * MaxPx * (0.5f + 0.5f * jitter())));
+	if (offset != m_shakeOffset)
+	{
+		m_shakeOffset = offset;
+		m_workspace->move(m_shakeBase + offset);
+	}
 }
 
 

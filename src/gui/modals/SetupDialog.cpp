@@ -36,6 +36,7 @@
 #include "embed.h"
 #include "Engine.h"
 #include "FileDialog.h"
+#include "GuiApplication.h"
 #include "MainWindow.h"
 #include "MidiSetupWidget.h"
 #include "ProjectJournal.h"
@@ -133,6 +134,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 			"ui", "enablerunningautosave", "0").toInt()),
 	m_smoothScroll(ConfigManager::inst()->value(
 			"ui", "smoothscroll").toInt()),
+	m_funMode(ConfigManager::inst()->value(
+			"ui", "funmode", "0").toInt()),
 	m_animateAFP(ConfigManager::inst()->value(
 			"ui", "animateafp", "1").toInt()),
 	m_vstEmbedMethod(ConfigManager::inst()->vstEmbedMethod()),
@@ -454,6 +457,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		m_smoothScroll, SLOT(toggleSmoothScroll(bool)), false);
 	addCheckBox(tr("Display playback cursor in AudioFileProcessor"), uiFxBox, uiFxLayout,
 		m_animateAFP, SLOT(toggleAnimateAFP(bool)), false);
+	addCheckBox(tr("Fun mode"), uiFxBox, uiFxLayout,
+		m_funMode, SLOT(toggleFunMode(bool)), false);
 
 
 	// Plugins group
@@ -1021,6 +1026,9 @@ void SetupDialog::accept()
 					QString::number(m_enableRunningAutoSave));
 	ConfigManager::inst()->setValue("ui", "smoothscroll",
 					QString::number(m_smoothScroll));
+	ConfigManager::inst()->setValue("ui", "funmode",
+					QString::number(m_funMode));
+	if (getGUI() && getGUI()->mainWindow()) { getGUI()->mainWindow()->setFunMode(m_funMode); }
 	ConfigManager::inst()->setValue("ui", "animateafp",
 					QString::number(m_animateAFP));
 	ConfigManager::inst()->setValue("ui", "vstembedmethod",
@@ -1214,6 +1222,12 @@ void SetupDialog::resetAutoSave()
 void SetupDialog::toggleSmoothScroll(bool enabled)
 {
 	m_smoothScroll = enabled;
+}
+
+
+void SetupDialog::toggleFunMode(bool enabled)
+{
+	m_funMode = enabled;
 }
 
 

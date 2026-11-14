@@ -211,6 +211,21 @@ protected:
 	void keyReleaseEvent( QKeyEvent * _ke ) override;
 	void timerEvent( QTimerEvent * _ev ) override;
 
+public:
+	//! Subtle workspace shake on bass hits
+	void setFunMode(bool enabled);
+
+private:
+	void updateFunMode();
+	bool m_funMode = false;
+	float m_bassHistory[5] = {}; //!< bass level of the last frames (~80 ms at 60 fps)
+	std::size_t m_bassHistoryPos = 0;
+	float m_shake = 0.0f;
+	QPoint m_shakeBase;
+	QPoint m_shakeOffset;
+
+protected:
+
 
 private:
 	MainWindow();

@@ -95,6 +95,7 @@ private slots:
 	void toggleAutoSave(bool enabled);
 	void toggleRunningAutoSave(bool enabled);
 	void toggleSmoothScroll(bool enabled);
+	void toggleFunMode(bool enabled);
 	void toggleAnimateAFP(bool enabled);
 	void vstEmbedMethodChanged();
 	void toggleVSTAlwaysOnTop(bool en);
@@ -168,6 +169,7 @@ private:
 	QCheckBox * m_autoSave;
 	QCheckBox * m_runningAutoSave;
 	bool m_smoothScroll;
+	bool m_funMode;
 	bool m_animateAFP;
 	QLabel * m_vstEmbedLbl;
 	QComboBox* m_vstEmbedComboBox;

@@ -24,6 +24,8 @@
 
 #include "Mixer.h"
 
+#include <cmath>
+
 #include <QDomElement>
 
 #include "AudioEngine.h"
@@ -798,6 +800,32 @@ void Mixer::masterMix( SampleFrame* _buf )
 	else
 	{
 		MixHelpers::addMultiplied(_buf, buffer.data(), v, fpp);
+	}
+
+	// low band envelope for the "fun mode" UI shake: two cascaded one-pole low-passes at ~120 Hz, then a
+	// peak follower with hold. A per-period RMS swings wildly with the phase of a 30-50 Hz wave (one cycle is
+	// several periods long), so the GUI, reading at 60 fps, would see a random level instead of the note.
+	{
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+		const float a = 1.0f - std::exp(-2.0f * 3.14159265f * 120.0f / sr);
+		const float release = std::exp(-1.0f / (0.10f * sr));
+		const int holdFrames = static_cast<int>(0.030f * sr); // longer than half a cycle down to ~17 Hz
+		float s0 = m_bassLpState[0], s1 = m_bassLpState[1], env = m_bassEnv;
+		int hold = m_bassHold;
+		for (int f = 0; f < fpp; ++f)
+		{
+			const float in = 0.5f * (_buf[f][0] + _buf[f][1]);
+			s0 += a * (in - s0);
+			s1 += a * (s0 - s1);
+			const float r = std::abs(s1);
+			if (r >= env) { env = r; hold = holdFrames; }
+			else if (hold > 0) { --hold; }
+			else { env *= release; }
+		}
+		if (!std::isfinite(env)) { s0 = s1 = env = 0.0f; hold = 0; }
+		m_bassLpState[0] = s0; m_bassLpState[1] = s1;
+		m_bassEnv = env; m_bassHold = hold;
+		m_bassLevel.store(env, std::memory_order_relaxed);
 	}
 
 	// clear all channel buffers and

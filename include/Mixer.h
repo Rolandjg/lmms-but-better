@@ -248,7 +248,14 @@ public:
 
 	MixerRouteVector m_mixerRoutes;
 
+	//! Peak envelope (30 ms hold, 100 ms release) of the master's low end (< ~120 Hz), for UI effects. Thread safe.
+	float bassLevel() const { return m_bassLevel.load(std::memory_order_relaxed); }
+
 private:
+	std::atomic<float> m_bassLevel{0.0f};
+	float m_bassLpState[2] = {0.0f, 0.0f};
+	float m_bassEnv = 0.0f;
+	int m_bassHold = 0;
 	f_cnt_t channelOutputLatency(mix_ch_t channel);
 	std::vector<f_cnt_t> m_channelInputLatency;
 	std::vector<f_cnt_t> m_channelOutputLatency; //!< NotComputed until worked out in this pass
