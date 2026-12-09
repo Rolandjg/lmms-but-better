@@ -44,7 +44,7 @@ class SampleClipView : public ClipView
 
 public:
 	SampleClipView( SampleClip * _clip, TrackView * _tv );
-	~SampleClipView() override = default;
+	~SampleClipView() override;
 
 public slots:
 	void updateSample();
@@ -82,6 +82,7 @@ private:
 	QPointF handlePos(Handle handle) const;
 	Handle handleAt(const QPoint& pos);
 	void showHandleValue(Handle handle);
+	void updateStretchBubble();
 	void paintFades(QPainter& p, int xOffset);
 
 	Handle m_dragHandle = Handle::None;
@@ -89,6 +90,11 @@ private:
 	bool m_hovered = false;
 	int m_dragStartY = 0;
 	float m_dragStartGainDb = 0.f;
+
+	bool m_stretching = false;
+	tick_t m_stretchStartLength = 0;
+	tick_t m_stretchTargetLength = 0;
+	TextFloat* m_stretchHint = nullptr;
 
 	SampleClip * m_clip;
 	SampleThumbnail m_sampleThumbnail;

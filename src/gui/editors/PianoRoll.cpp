@@ -32,6 +32,7 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -46,9 +47,12 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QStyleOption>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
@@ -1019,6 +1023,317 @@ void PianoRoll::humanizeNotes()
 		update();
 		getGUI()->songEditor()->update();
 	}
+}
+
+
+void PianoRoll::chopNotes()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	if (m_editMode == EditMode::Knife) { cancelKnifeAction(); }
+	else if (m_editMode == EditMode::Strum) { cancelStrumAction(); }
+
+	const NoteVector selectedNotes = getSelectedNotes();
+	const NoteVector targetNotes = selectedNotes.empty() ? m_midiClip->notes() : selectedNotes;
+	if (targetNotes.empty()) { return; }
+
+	// Clear transient note pointers before replacing notes in the clip
+	m_currentNote = nullptr;
+	m_parameterEditClickedNote = nullptr;
+	m_parameterEditNotes.clear();
+	m_parameterHoverNode.reset();
+	m_parameterHoverTangent.reset();
+
+	std::vector<Note> originals;
+	originals.reserve(targetNotes.size());
+	tick_t selectionStart = targetNotes.front()->pos();
+	tick_t selectionEnd = targetNotes.front()->endPos();
+	double keyYSum = 0.0;
+	for (const Note* note : targetNotes)
+	{
+		std::unique_ptr<Note> copy(note->clone());
+		originals.push_back(*copy);
+		selectionStart = std::min<tick_t>(selectionStart, note->pos());
+		selectionEnd = std::max<tick_t>(selectionEnd, std::max<tick_t>(note->endPos(), note->pos()));
+		keyYSum += yCoordOfKey(note->key());
+	}
+	NoteVector activeNotes = targetNotes;
+
+	constexpr double minDivision = 1.0;
+	constexpr double maxDivision = static_cast<double>(DefaultTicksPerBar);
+	constexpr int sliderMax = 1000;
+	const double logMax = std::log(maxDivision);
+
+	const auto sliderToDivision = [&](int pos) -> double
+	{
+		const double raw = std::pow(maxDivision, static_cast<double>(pos) / sliderMax);
+		return std::clamp(std::round(raw * 100.0) / 100.0, minDivision, maxDivision);
+	};
+	const auto divisionToSlider = [&](double div) -> int
+	{
+		const double clamped = std::clamp(div, minDivision, maxDivision);
+		return static_cast<int>(std::lround(sliderMax * std::log(clamped) / logMax));
+	};
+
+	const auto config = ConfigManager::inst();
+	double currentDivision = std::clamp(
+		config->value("ui", "pianorollchopdivision", "16").toDouble(),
+		minDivision, maxDivision);
+	int currentGate = std::clamp(
+		config->value("ui", "pianorollchopgate", "100").toInt(),
+		10, 100);
+
+	QDialog dialogWidget(this);
+	auto* dialog = &dialogWidget;
+	dialog->setObjectName("pianoRollChopDialog");
+	dialog->setWindowTitle(selectedNotes.empty() ? tr("Chop all notes") : tr("Chop selected notes"));
+
+	auto* rootLayout = new QVBoxLayout(dialog);
+	auto* form = new QFormLayout;
+	rootLayout->addLayout(form);
+
+	// Quick division presets (includes 1/8, 1/14, 1/16, 1/32, triplets, etc.)
+	auto* presetsRow = new QHBoxLayout;
+	presetsRow->setSpacing(4);
+	struct PresetButton
+	{
+		double division;
+		QToolButton* button;
+	};
+	std::vector<PresetButton> presetButtons;
+	constexpr std::array<int, 9> presets = {2, 4, 8, 12, 14, 16, 24, 32, 64};
+	for (int p : presets)
+	{
+		auto* btn = new QToolButton(dialog);
+		btn->setObjectName(QStringLiteral("preset_%1").arg(p));
+		btn->setText(QStringLiteral("1/%1").arg(p));
+		btn->setCheckable(true);
+		btn->setFocusPolicy(Qt::NoFocus);
+		btn->setMinimumWidth(36);
+		presetsRow->addWidget(btn);
+		presetButtons.push_back({static_cast<double>(p), btn});
+	}
+	presetsRow->addStretch();
+	form->addRow(tr("Presets"), presetsRow);
+
+	// Continuous logarithmic division slider + exact 1/N spinbox
+	auto* divisionRow = new QHBoxLayout;
+	auto* divisionSlider = new QSlider(Qt::Horizontal, dialog);
+	divisionSlider->setObjectName("division");
+	divisionSlider->setRange(0, sliderMax);
+	divisionSlider->setValue(divisionToSlider(currentDivision));
+	divisionSlider->setMinimumWidth(220);
+
+	auto* divisionSpin = new QDoubleSpinBox(dialog);
+	divisionSpin->setObjectName("divisionSpin");
+	divisionSpin->setPrefix(QStringLiteral("1/"));
+	divisionSpin->setRange(minDivision, maxDivision);
+	divisionSpin->setDecimals(2);
+	divisionSpin->setSingleStep(1.0);
+	divisionSpin->setAccelerated(true);
+	divisionSpin->setKeyboardTracking(true);
+	divisionSpin->setValue(currentDivision);
+
+	divisionRow->addWidget(divisionSlider, 1);
+	divisionRow->addWidget(divisionSpin);
+	form->addRow(tr("Division"), divisionRow);
+
+	// Gate length slider (100% = full legato chop, lower = staccato slices)
+	auto* gateRow = new QHBoxLayout;
+	auto* gateSlider = new QSlider(Qt::Horizontal, dialog);
+	gateSlider->setObjectName("gate");
+	gateSlider->setRange(10, 100);
+	gateSlider->setValue(currentGate);
+	gateSlider->setMinimumWidth(220);
+	auto* gateReadout = new QLabel(tr("%1%").arg(currentGate), dialog);
+	gateReadout->setMinimumWidth(gateReadout->fontMetrics().horizontalAdvance(tr("100%")) + 4);
+	gateRow->addWidget(gateSlider, 1);
+	gateRow->addWidget(gateReadout);
+	form->addRow(tr("Gate"), gateRow);
+
+	// Bottom controls: Listen/Stop preview, live note count summary, Cancel/Apply
+	auto* bottomRow = new QHBoxLayout;
+	auto* listenButton = new QPushButton(dialog);
+	listenButton->setObjectName("listen");
+	listenButton->setFocusPolicy(Qt::NoFocus);
+	listenButton->setAutoDefault(false);
+	listenButton->setToolTip(tr("Play or stop preview (Space)"));
+	bottomRow->addWidget(listenButton);
+
+	auto* countLabel = new QLabel(dialog);
+	countLabel->setObjectName("noteCount");
+	bottomRow->addWidget(countLabel);
+	bottomRow->addStretch();
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+	if (auto* okButton = buttons->button(QDialogButtonBox::Ok))
+	{
+		okButton->setText(tr("Apply"));
+	}
+	connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+	bottomRow->addWidget(buttons);
+	rootLayout->addLayout(bottomRow);
+
+	auto syncPresetHighlights = [&]
+	{
+		for (const auto& preset : presetButtons)
+		{
+			const QSignalBlocker block(preset.button);
+			preset.button->setChecked(std::abs(currentDivision - preset.division) < 0.01);
+		}
+	};
+
+	auto applyPreview = [&]
+	{
+		if (!hasValidMidiClip()) { return; }
+		const auto chopped = MidiClip::buildChoppedNotes(originals, currentDivision, currentGate);
+		activeNotes = m_midiClip->replaceNotes(activeNotes, chopped);
+		countLabel->setText(tr("%1 → %2 notes").arg(originals.size()).arg(chopped.size()));
+		update();
+		getGUI()->songEditor()->update();
+	};
+
+	auto setDivision = [&](double div, bool syncSlider, bool syncSpin)
+	{
+		currentDivision = std::clamp(div, minDivision, maxDivision);
+		if (syncSlider)
+		{
+			const QSignalBlocker block(divisionSlider);
+			divisionSlider->setValue(divisionToSlider(currentDivision));
+		}
+		if (syncSpin)
+		{
+			const QSignalBlocker block(divisionSpin);
+			divisionSpin->setValue(currentDivision);
+		}
+		syncPresetHighlights();
+		applyPreview();
+	};
+
+	for (const auto& preset : presetButtons)
+	{
+		connect(preset.button, &QToolButton::clicked, dialog, [&, div = preset.division]
+		{
+			setDivision(div, true, true);
+		});
+	}
+
+	connect(divisionSlider, &QSlider::valueChanged, dialog, [&](int pos)
+	{
+		setDivision(sliderToDivision(pos), false, true);
+	});
+
+	connect(divisionSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), dialog, [&](double val)
+	{
+		setDivision(val, true, false);
+	});
+
+	connect(gateSlider, &QSlider::valueChanged, dialog, [&](int val)
+	{
+		currentGate = val;
+		gateReadout->setText(tr("%1%").arg(val));
+		applyPreview();
+	});
+
+	// Live preview playback controls
+	const bool wasPlayingOnOpen = Engine::getSong()->isPlaying();
+	bool startedPreview = false;
+	bool movedPlayhead = false;
+	auto& clipTimeline = Engine::getSong()->getTimeline(Song::PlayMode::MidiClip);
+	const tick_t savedTicks = clipTimeline.ticks();
+
+	auto updateListenButton = [&]
+	{
+		const bool playing = Engine::getSong()->isPlaying();
+		listenButton->setIcon(embed::getIcon(playing ? "stop" : "play"));
+		listenButton->setText(playing ? tr("Stop") : tr("Listen"));
+	};
+
+	auto toggleListen = [&]
+	{
+		if (!hasValidMidiClip()) { return; }
+		if (Engine::getSong()->isPlaying())
+		{
+			stop();
+			startedPreview = false;
+		}
+		else
+		{
+			if (!clipTimeline.loopEnabled()
+				&& (clipTimeline.ticks() < selectionStart || clipTimeline.ticks() >= selectionEnd))
+			{
+				clipTimeline.setTicks(selectionStart);
+				movedPlayhead = true;
+			}
+			Engine::getSong()->playMidiClip(m_midiClip, true);
+			startedPreview = true;
+		}
+		updateListenButton();
+	};
+
+	connect(listenButton, &QPushButton::clicked, dialog, toggleListen);
+	connect(Engine::getSong(), &Song::playbackStateChanged, dialog, updateListenButton);
+	auto* spaceShortcut = new QShortcut(Qt::Key_Space, dialog);
+	spaceShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(spaceShortcut, &QShortcut::activated, dialog, toggleListen);
+
+	// Close cleanly if the clip disappears while the dialog is open
+	connect(m_midiClip, &MidiClip::destroyedMidiClip, dialog, &QDialog::reject);
+
+	// Preview immediately so the user sees the chopped notes right away
+	syncPresetHighlights();
+	updateListenButton();
+	applyPreview();
+
+	// Position the dialog away from the notes being chopped so the live preview stays visible
+	dialog->adjustSize();
+	if (isVisible())
+	{
+		const double avgY = keyYSum / static_cast<double>(originals.size());
+		const int localX = (width() - dialog->width()) / 2;
+		const int localY = (avgY < height() / 2.0)
+			? (height() * 2 / 3 - dialog->height() / 2)
+			: (height() / 5);
+		QPoint globalPos = mapToGlobal(QPoint(localX, localY));
+		if (auto* scr = screen())
+		{
+			const QRect avail = scr->availableGeometry();
+			globalPos.setX(std::clamp(globalPos.x(), avail.left(), std::max(avail.left(), avail.right() - dialog->width())));
+			globalPos.setY(std::clamp(globalPos.y(), avail.top(), std::max(avail.top(), avail.bottom() - dialog->height())));
+		}
+		dialog->move(globalPos);
+	}
+
+	divisionSlider->setFocus();
+	const bool accepted = dialog->exec() == QDialog::Accepted;
+
+	// Stop preview playback if we started it, and restore the playhead if we moved it
+	if (startedPreview && !wasPlayingOnOpen && Engine::getSong()->isPlaying())
+	{
+		stop();
+	}
+	if (movedPlayhead && !Engine::getSong()->isPlaying())
+	{
+		clipTimeline.setTicks(savedTicks);
+	}
+
+	if (!hasValidMidiClip()) { return; }
+
+	// Restore untouched notes first so undo history captures the pre-chop state cleanly
+	activeNotes = m_midiClip->replaceNotes(activeNotes, originals);
+	if (accepted)
+	{
+		config->setValue("ui", "pianorollchopdivision", QString::number(currentDivision, 'g', 6));
+		config->setValue("ui", "pianorollchopgate", QString::number(currentGate));
+		m_midiClip->addJournalCheckPoint();
+		const auto finalChopped = MidiClip::buildChoppedNotes(originals, currentDivision, currentGate);
+		m_midiClip->replaceNotes(activeNotes, finalChopped);
+		Engine::getSong()->setModified();
+	}
+
+	update();
+	getGUI()->songEditor()->update();
 }
 
 
@@ -6064,6 +6379,12 @@ PianoRollWindow::PianoRollWindow() :
 	connect(knifeAction, &QAction::triggered, m_editor, &PianoRoll::setKnifeAction);
 	knifeAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_K));
 
+	auto chopAction = new QAction(embed::getIcon("edit_knife"), tr("Chop…"), noteToolsButton);
+	connect(chopAction, &QAction::triggered, [this]() { m_editor->chopNotes(); });
+	chopAction->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_U));
+	chopAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+	addAction(chopAction);
+
 	auto strumAction = new QAction(embed::getIcon("arp_free"), tr("Strum"), noteToolsButton);
 	connect(strumAction, &QAction::triggered, m_editor, &PianoRoll::setStrumAction);
 	strumAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_J));
@@ -6092,6 +6413,7 @@ PianoRollWindow::PianoRollWindow() :
 
 	noteToolsButton->addAction(glueAction);
 	noteToolsButton->addAction(knifeAction);
+	noteToolsButton->addAction(chopAction);
 	noteToolsButton->addAction(strumAction);
 	noteToolsButton->addAction(fillAction);
 	noteToolsButton->addAction(cutOverlapsAction);

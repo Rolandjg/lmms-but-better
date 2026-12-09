@@ -44,11 +44,13 @@
 #include "AutomationEditor.h"
 #include "AudioEngine.h"
 #include "embed.h"
+#include "KeyboardShortcuts.h"
 #include "lmms_math.h"
 #include "PathUtil.h"
 #include "SampleClip.h"
 #include "SampleThumbnail.h"
 #include "Song.h"
+#include "SongEditor.h"
 #include "StringPairDrag.h"
 #include "TextFloat.h"
 #include "TrackContainerView.h"
@@ -94,6 +96,11 @@ SampleClipView::SampleClipView( SampleClip * _clip, TrackView * _tv ) :
 	connect(m_clip, SIGNAL(wasReversed()), this, SLOT(update()));
 
 	setStyle( QApplication::style() );
+}
+
+SampleClipView::~SampleClipView()
+{
+	delete m_stretchHint;
 }
 
 void SampleClipView::updateSample()
@@ -389,8 +396,52 @@ void SampleClipView::showHandleValue(Handle handle)
 
 
 
+void SampleClipView::updateStretchBubble()
+{
+	const TimePos len(m_stretchTargetLength);
+	const double speedPct = m_stretchTargetLength > 0
+		? 100.0 * static_cast<double>(m_stretchStartLength) / m_stretchTargetLength
+		: 100.0;
+	auto bubble = textFloat();
+	bubble->setTitle(tr("Resample length"));
+	bubble->setText(tr("%1:%2 (%3%)")
+		.arg(len.getBar())
+		.arg(len.getTicks() % TimePos::ticksPerBar())
+		.arg(speedPct, 0, 'f', 1));
+	bubble->moveGlobal(this, QPoint(width() + 2, height() + 2));
+	bubble->show();
+}
+
+
+
+
 void SampleClipView::mousePressEvent( QMouseEvent * _me )
 {
+	if (_me->button() == Qt::LeftButton
+		&& (_me->modifiers() & Qt::ShiftModifier)
+		&& !(_me->modifiers() & Qt::ControlModifier)
+		&& !fixedClips()
+		&& !isSelected()
+		&& !m_trackView->trackContainerView()->knifeMode()
+		&& m_clip->m_sample.sampleSize() > 0
+		&& m_clip->length() > 0
+		&& _me->pos().x() >= width() - resizeGripWidth())
+	{
+		getGUI()->songEditor()->m_editor->selectAllClips(false);
+		m_stretching = true;
+		m_stretchStartLength = m_clip->length();
+		m_stretchTargetLength = m_stretchStartLength;
+		setCursor(Qt::SizeHorCursor);
+		updateStretchBubble();
+		delete m_stretchHint;
+		m_stretchHint = TextFloat::displayMessage(
+			tr("Hint"),
+			tr("Hold <%1> for unquantized resampling.").arg(UI_ALT_KEY),
+			embed::getIconPixmap("hint"),
+			0);
+		return;
+	}
+
 	if (_me->button() == Qt::LeftButton && !(_me->modifiers() & (Qt::ControlModifier | Qt::AltModifier)))
 	{
 		if (const auto handle = handleAt(_me->pos()); handle != Handle::None)
@@ -430,6 +481,32 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 
 void SampleClipView::mouseMoveEvent(QMouseEvent* me)
 {
+	if (m_stretching)
+	{
+		const float ppb = pixelsPerBar();
+		const tick_t rawLength = static_cast<tick_t>(me->pos().x() * TimePos::ticksPerBar() / ppb);
+		if (me->modifiers() & Qt::AltModifier)
+		{
+			m_stretchTargetLength = std::max<tick_t>(1, rawLength);
+		}
+		else
+		{
+			const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+			const TimePos snapLength(static_cast<int>(snapSize * TimePos::ticksPerBar()));
+			const TimePos start = m_clip->startPosition();
+			const TimePos end = TimePos(start + rawLength).quantize(snapSize);
+			TimePos minEnd = start.quantize(snapSize);
+			if (minEnd <= start) { minEnd += snapLength; }
+			m_stretchTargetLength = std::max<tick_t>(minEnd - start, end - start);
+		}
+
+		setFixedWidth(std::max(static_cast<int>(m_stretchTargetLength * ppb / TimePos::ticksPerBar() + 1), 3));
+		m_trackView->trackContainerView()->update();
+		update();
+		updateStretchBubble();
+		return;
+	}
+
 	if (m_dragHandle != Handle::None)
 	{
 		const float ppt = pixelsPerTick();
@@ -502,6 +579,35 @@ void SampleClipView::leaveEvent(QEvent* e)
 
 void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 {
+	if (m_stretching)
+	{
+		m_stretching = false;
+		textFloat()->hide();
+		delete m_stretchHint;
+		m_stretchHint = nullptr;
+
+		if (m_stretchTargetLength > 0 && m_stretchTargetLength != m_stretchStartLength)
+		{
+			const double factor = static_cast<double>(m_stretchStartLength) / m_stretchTargetLength;
+			const bool preservePitch = ConfigManager::inst()->value("ui", "resamplepreservepitch", "1").toInt() != 0;
+
+			QProgressDialog progress(tr("Time-stretching %1…").arg(PathUtil::cleanName(m_clip->sampleFile())), QString(), 0, 1000, this);
+			progress.setWindowTitle(tr("Resample"));
+			progress.setWindowModality(Qt::ApplicationModal);
+			progress.setMinimumDuration(500);
+
+			m_clip->addJournalCheckPoint();
+			m_clip->resample(factor, preservePitch, [&progress](float done) {
+				progress.setValue(static_cast<int>(done * progress.maximum()));
+			});
+			progress.reset();
+		}
+
+		updateLength();
+		update();
+		return;
+	}
+
 	if (m_dragHandle != Handle::None)
 	{
 		m_dragHandle = Handle::None;
@@ -643,6 +749,12 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	float ticksPerBar = DefaultTicksPerBar * nom / den;
 	float offsetStart = m_clip->startTimeOffset() / ticksPerBar * pixelsPerBar();
 	float sampleLength = m_clip->sampleLength() * ppb / ticksPerBar;
+	if (m_stretching && m_stretchStartLength > 0)
+	{
+		const float scale = static_cast<float>(m_stretchTargetLength) / m_stretchStartLength;
+		offsetStart *= scale;
+		sampleLength *= scale;
+	}
 
 	const auto& sample = m_clip->m_sample;
 

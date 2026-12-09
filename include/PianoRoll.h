@@ -250,6 +250,7 @@ protected slots:
 	void constrainNoteLengths(bool constrainMax);
 	void duplicateSelectedNotes();
 	void humanizeNotes();
+	void chopNotes();
 
 	void changeSnapMode();
 

@@ -80,6 +80,9 @@ jobs:
       - name: Package
         run: |
           cmake --build build --target package
+      - name: Verify packaged AppImage
+        run: |
+          scripts/verify-linux-appimage.sh build/lmms-*.AppImage tests/emptyproject.mmp
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -160,6 +163,9 @@ jobs:
       - name: Package
         run: |
           cmake --build build --target package
+      - name: Verify packaged AppImage
+        run: |
+          scripts/verify-linux-appimage.sh build/lmms-*.AppImage tests/emptyproject.mmp
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -253,6 +259,9 @@ jobs:
       - name: Package
         run: |
           cmake --build build --target package
+      - name: Verify packaged macOS bundle
+        run: |
+          scripts/verify-macos-bundle.sh build/lmms-*.dmg tests/emptyproject.mmp
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

@@ -65,6 +65,14 @@ public:
 	NoteVector::const_iterator removeNote(NoteVector::const_iterator it);
 	NoteVector::const_iterator removeNote(Note* note);
 
+	//! Atomically replaces @p toRemove with deep copies of @p toAdd under the track lock.
+	//! Returns the pointers to the newly inserted notes.
+	NoteVector replaceNotes(const NoteVector& toRemove, const std::vector<Note>& toAdd);
+
+	//! Splits @p originals into slices of length (DefaultTicksPerBar / division),
+	//! scaled by @p gatePercent (1..100). Notes with length <= 0 are kept unchanged.
+	static std::vector<Note> buildChoppedNotes(const std::vector<Note>& originals, double division, int gatePercent = 100);
+
 	Note * noteAtStep( int _step );
 
 	void rearrangeAllNotes();

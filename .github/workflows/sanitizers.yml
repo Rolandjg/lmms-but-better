@@ -1,0 +1,61 @@
+---
+name: sanitizers
+'on': [push, pull_request]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux-asan-ubsan:
+    name: linux-asan-ubsan
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_OPTS: >-
+        -DUSE_WERROR=OFF
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        -DUSE_COMPILE_CACHE=ON
+        -DWANT_DEBUG_ASAN=ON
+        -DWANT_DEBUG_UBSAN=ON
+        -DWANT_VST=OFF
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      CCACHE_MAXSIZE: 0
+      CCACHE_NOCOMPRESS: 1
+      MAKEFLAGS: -j2
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Configure git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Install system packages
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            $(xargs < .github/workflows/deps-ubuntu-24.04-gcc.txt)
+      - name: Cache ccache data
+        uses: actions/cache@v4
+        with:
+          key: ccache-${{ github.job }}-${{ github.ref }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ github.job }}-${{ github.ref }}-
+            ccache-${{ github.job }}-
+          path: ~/.ccache
+      - name: Configure
+        run: |
+          ccache --zero-stats
+          cmake -S . -B build $CMAKE_OPTS
+      - name: Build
+        run: cmake --build build
+      - name: Run tests under ASan + UBSan
+        run: |
+          cd build/tests
+          ctest --output-on-failure -j2
+      - name: Trim ccache and print statistics
+        run: |
+          ccache --cleanup
+          ccache --show-stats
+        env:
+          CCACHE_MAXSIZE: 500M

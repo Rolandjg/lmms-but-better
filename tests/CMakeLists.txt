@@ -14,6 +14,7 @@ set(LMMS_TESTS
 	src/core/RelativePathsTest.cpp
 	src/core/LoudnessAnalyzerTest.cpp
 	src/core/LimiterDspTest.cpp
+	src/core/DetuneDspTest.cpp
 	src/core/FormantDspTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/SongExportTest.cpp
@@ -22,13 +23,17 @@ set(LMMS_TESTS
 	src/core/SampleClipFadeTest.cpp
 	src/core/SampleClipCacheTest.cpp
 	src/core/ScriptApiTest.cpp
+	src/core/PerformanceRegressionTest.cpp
+	src/core/AppBootSmokeTest.cpp
 	src/gui/PianoRollRenderingTest.cpp
+	src/gui/PianoRollInteractionTest.cpp
 	src/gui/MixerChannelLcdSpinBoxTest.cpp
 	src/gui/CommandPaletteTest.cpp
 	src/gui/MidiCaptureTest.cpp
 	src/gui/BounceFreezeTest.cpp
 	src/gui/ScriptConsoleTest.cpp
 	src/gui/AudioFileProcessorViewTest.cpp
+	src/gui/DetuneViewTest.cpp
 	src/gui/FormantShifterViewTest.cpp
 	src/gui/InstrumentWindowTabsTest.cpp
 	src/gui/FunctionGeneratorTest.cpp
@@ -86,6 +91,11 @@ set_tests_properties(CommandPaletteTest PROPERTIES
 
 set_target_properties(FormantShifterViewTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(FormantShifterViewTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
+set_target_properties(DetuneViewTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(DetuneViewTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
@@ -218,3 +228,22 @@ set_target_properties(BounceFreezeTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(BounceFreezeTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
+
+set_target_properties(PianoRollInteractionTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(PianoRollInteractionTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 90)
+
+set_target_properties(PerformanceRegressionTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(PerformanceRegressionTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 90)
+
+add_dependencies(AppBootSmokeTest lmms)
+target_compile_definitions(AppBootSmokeTest PRIVATE
+	LMMS_TEST_EXECUTABLE="$<TARGET_FILE:lmms>"
+	LMMS_TEST_EMPTY_PROJECT="${CMAKE_CURRENT_SOURCE_DIR}/emptyproject.mmp"
+)
+set_tests_properties(AppBootSmokeTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 120)

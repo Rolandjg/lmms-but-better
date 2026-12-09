@@ -6,6 +6,8 @@
 
 #include <QAction>
 #include <QDialog>
+#include <QDoubleSpinBox>
+#include <QPushButton>
 #include <QSlider>
 #include <QTimer>
 #include <QToolButton>
@@ -529,6 +531,200 @@ private slots:
 		QVERIFY(std::is_sorted(clip.notes().begin(), clip.notes().end(), Note::lessThan));
 		Engine::projectJournal()->undo();
 		QVERIFY2(unchanged(), "Humanizing is one undo step");
+		window->setCurrentMidiClip(nullptr);
+	}
+
+	void chopDivisionMath()
+	{
+		const std::vector<Note> oneBar = {Note{TimePos{192}, TimePos{0}, 60, 85, -15}};
+
+		// Standard divisions: 1/8, 1/16, 1/32
+		const auto eighths = MidiClip::buildChoppedNotes(oneBar, 8.0, 100);
+		QCOMPARE(eighths.size(), 8u);
+		for (size_t i = 0; i < eighths.size(); ++i)
+		{
+			QCOMPARE(eighths[i].pos().getTicks(), static_cast<tick_t>(i * 24));
+			QCOMPARE(eighths[i].length().getTicks(), 24);
+			QCOMPARE(eighths[i].getVolume(), 85);
+			QCOMPARE(eighths[i].getPanning(), -15);
+		}
+
+		const auto sixteenths = MidiClip::buildChoppedNotes(oneBar, 16.0, 100);
+		QCOMPARE(sixteenths.size(), 16u);
+		QCOMPARE(sixteenths.front().length().getTicks(), 12);
+		QCOMPARE(sixteenths.back().endPos().getTicks(), 192);
+
+		const auto thirtySeconds = MidiClip::buildChoppedNotes(oneBar, 32.0, 100);
+		QCOMPARE(thirtySeconds.size(), 32u);
+		QCOMPARE(thirtySeconds.front().length().getTicks(), 6);
+		QCOMPARE(thirtySeconds.back().endPos().getTicks(), 192);
+
+		// Non-power-of-two division: 1/14 divides 1 bar into 14 contiguous slices with no drift
+		const auto fourteenths = MidiClip::buildChoppedNotes(oneBar, 14.0, 100);
+		QCOMPARE(fourteenths.size(), 14u);
+		tick_t cursor = 0;
+		for (const Note& n : fourteenths)
+		{
+			QCOMPARE(n.pos().getTicks(), cursor);
+			QVERIFY(n.length().getTicks() == 13 || n.length().getTicks() == 14);
+			cursor = n.endPos().getTicks();
+		}
+		QCOMPARE(cursor, 192);
+
+		// Continuous intermediate division (between 1/8 and 1/14)
+		const auto custom = MidiClip::buildChoppedNotes(oneBar, 11.5, 100);
+		QCOMPARE(custom.size(), 12u);
+		QCOMPARE(custom.front().pos().getTicks(), 0);
+		QCOMPARE(custom.back().endPos().getTicks(), 192);
+
+		// Gate scales each slice length without moving slice start positions
+		const auto gated = MidiClip::buildChoppedNotes(oneBar, 8.0, 50);
+		QCOMPARE(gated.size(), 8u);
+		for (size_t i = 0; i < gated.size(); ++i)
+		{
+			QCOMPARE(gated[i].pos().getTicks(), static_cast<tick_t>(i * 24));
+			QCOMPARE(gated[i].length().getTicks(), 12);
+		}
+
+		// Note shorter than one chop division is never extended past its original end
+		const std::vector<Note> shortNote = {Note{TimePos{12}, TimePos{24}, 64}};
+		const auto shortResult = MidiClip::buildChoppedNotes(shortNote, 4.0, 100);
+		QCOMPARE(shortResult.size(), 1u);
+		QCOMPARE(shortResult.front().pos().getTicks(), 24);
+		QCOMPARE(shortResult.front().length().getTicks(), 12);
+	}
+
+	void chopPreviewsListensCancelsAndUndoes()
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		TestContainer container;
+		InstrumentTrack track{&container};
+		MidiClip clip{&track};
+		clip.clearNotes();
+		auto* target = clip.addNote(Note{TimePos{192}, TimePos{0}, 60, 90, 10}, false);
+		target->createDetuning();
+		target->detuning()->automationClip()->putValue(0, 0, false);
+		target->detuning()->automationClip()->putValue(96, 4, false);
+		target->setSelected(true);
+		auto* untouched = clip.addNote(Note{TimePos{48}, TimePos{192}, 64, 75, -20}, false);
+		untouched->setSelected(false);
+
+		auto* window = m_gui->pianoRoll();
+		window->setCurrentMidiClip(&clip);
+		window->show();
+		auto* roll = window->findChild<gui::PianoRoll*>();
+		QVERIFY(roll);
+		QApplication::setActiveWindow(m_gui->mainWindow());
+		roll->setFocus(Qt::OtherFocusReason);
+		QCoreApplication::processEvents();
+
+		auto matchesOriginal = [&clip](bool checkSelection)
+		{
+			if (clip.notes().size() != 2) { return false; }
+			const Note* n0 = clip.notes()[0];
+			const Note* n1 = clip.notes()[1];
+			return n0->pos() == 0 && n0->length() == 192 && n0->key() == 60
+				&& n0->getVolume() == 90 && n0->getPanning() == 10
+				&& (!checkSelection || n0->selected())
+				&& n0->detuning() && n0->detuning()->automationClip()->valueAt(96) == 4.f
+				&& n1->pos() == 192 && n1->length() == 48 && n1->key() == 64
+				&& n1->getVolume() == 75 && n1->getPanning() == -20
+				&& (!checkSelection || !n1->selected());
+		};
+		QVERIFY(matchesOriginal(true));
+
+		// Trigger via Ctrl+Shift+U, preview presets + continuous slider + Listen, then Cancel
+		bool sawDialog = false;
+		bool sawPreset14 = false;
+		bool sawContinuousSlider = false;
+		bool sawSpin32 = false;
+		bool sawListening = false;
+		QTimer::singleShot(0, [&]
+		{
+			auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+			sawDialog = dialog && dialog->objectName() == "pianoRollChopDialog";
+			if (!sawDialog) { return; }
+
+			// 1/14 preset live preview
+			auto* preset14 = dialog->findChild<QToolButton*>("preset_14");
+			QVERIFY(preset14);
+			preset14->click();
+			sawPreset14 = (clip.notes().size() == 15) && preset14->isChecked();
+
+			// Continuous slider between 1/8 and 1/14
+			auto* divSlider = dialog->findChild<QSlider*>("division");
+			QVERIFY(divSlider);
+			divSlider->setValue(450); // ~1/10.67
+			sawContinuousSlider = (clip.notes().size() > 9 && clip.notes().size() < 15);
+
+			// Exact spinbox entry 1/32
+			auto* divSpin = dialog->findChild<QDoubleSpinBox*>("divisionSpin");
+			QVERIFY(divSpin);
+			divSpin->setValue(32.0);
+			sawSpin32 = (clip.notes().size() == 33);
+
+			// Listen button starts MidiClip playback, Space toggles it back off
+			auto* listen = dialog->findChild<QPushButton*>("listen");
+			QVERIFY(listen);
+			listen->click();
+			sawListening = Engine::getSong()->isPlaying()
+				&& Engine::getSong()->playMode() == Song::PlayMode::MidiClip;
+
+			dialog->reject();
+		});
+		QTest::keyClick(roll, Qt::Key_U, Qt::ControlModifier | Qt::ShiftModifier);
+		QVERIFY2(sawDialog, "Ctrl+Shift+U opens the Chop dialog");
+		QVERIFY2(sawPreset14, "Clicking 1/14 preset previews 14 chopped notes plus the unselected note");
+		QVERIFY2(sawContinuousSlider, "Moving the continuous slider previews intermediate divisions live");
+		QVERIFY2(sawSpin32, "Setting 1/32 in the spinbox previews 32 slices live");
+		QVERIFY2(sawListening, "Clicking Listen plays the preview clip");
+		QVERIFY2(!Engine::getSong()->isPlaying(), "Closing the dialog stops preview playback it started");
+		QVERIFY2(matchesOriginal(true), "Cancel restores the original notes untouched");
+
+		// Apply 1/14 with 50% gate and verify single-step undo
+		QApplication::setActiveWindow(m_gui->mainWindow());
+		roll->setFocus(Qt::OtherFocusReason);
+		QCoreApplication::processEvents();
+		bool sawApplyDialog = false;
+		QTimer::singleShot(0, [&]
+		{
+			auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+			sawApplyDialog = dialog && dialog->objectName() == "pianoRollChopDialog";
+			if (!sawApplyDialog) { return; }
+			dialog->findChild<QToolButton*>("preset_14")->click();
+			dialog->findChild<QSlider*>("gate")->setValue(50);
+			dialog->accept();
+		});
+		QTest::keyClick(roll, Qt::Key_U, Qt::ControlModifier | Qt::ShiftModifier);
+		QVERIFY2(sawApplyDialog, "Second Ctrl+Shift+U opens the Chop dialog");
+
+		QCOMPARE(clip.notes().size(), 15u);
+		QVERIFY(std::is_sorted(clip.notes().begin(), clip.notes().end(), Note::lessThan));
+		int selectedCount = 0;
+		for (const Note* n : clip.notes())
+		{
+			if (n->selected())
+			{
+				++selectedCount;
+				QCOMPARE(n->key(), 60);
+				QVERIFY(n->length() == 6 || n->length() == 7);
+			}
+			else
+			{
+				QCOMPARE(n->pos().getTicks(), 192);
+				QCOMPARE(n->length().getTicks(), 48);
+				QCOMPARE(n->key(), 64);
+			}
+		}
+		QCOMPARE(selectedCount, 14);
+
+		// Each chopped slice owns its own independent detuning helper
+		QVERIFY(clip.notes()[0]->detuning() && clip.notes()[1]->detuning());
+		QVERIFY(clip.notes()[0]->detuning().get() != clip.notes()[1]->detuning().get());
+
+		// Undo restores the original 2 notes in one step
+		Engine::projectJournal()->undo();
+		QVERIFY2(matchesOriginal(false), "Chopping is one undo step");
 		window->setCurrentMidiClip(nullptr);
 	}
 

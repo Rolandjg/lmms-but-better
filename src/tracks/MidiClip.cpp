@@ -26,6 +26,8 @@
 #include "MidiClip.h"
 
 #include <algorithm>
+#include <cmath>
+#include <unordered_set>
 #include <QDomElement>
 
 #include "GuiApplication.h"
@@ -232,6 +234,96 @@ NoteVector::const_iterator MidiClip::removeNote(Note* note)
 
 	emit dataChanged();
 	return it;
+}
+
+
+NoteVector MidiClip::replaceNotes(const NoteVector& toRemove, const std::vector<Note>& toAdd)
+{
+	NoteVector added;
+	added.reserve(toAdd.size());
+	for (const Note& note : toAdd)
+	{
+		added.push_back(note.clone());
+	}
+
+	std::unordered_set<const Note*> removeSet(toRemove.begin(), toRemove.end());
+	NoteVector deleted;
+	deleted.reserve(toRemove.size());
+
+	instrumentTrack()->lock();
+
+	auto writeIt = m_notes.begin();
+	for (Note* note : m_notes)
+	{
+		if (removeSet.contains(note))
+		{
+			deleted.push_back(note);
+		}
+		else
+		{
+			*writeIt++ = note;
+		}
+	}
+	m_notes.erase(writeIt, m_notes.end());
+	m_notes.insert(m_notes.end(), added.begin(), added.end());
+	std::sort(m_notes.begin(), m_notes.end(), Note::lessThan);
+
+	instrumentTrack()->unlock();
+
+	for (Note* note : deleted)
+	{
+		delete note;
+	}
+
+	checkType();
+	updateLength();
+	emit dataChanged();
+
+	return added;
+}
+
+
+std::vector<Note> MidiClip::buildChoppedNotes(const std::vector<Note>& originals, double division, int gatePercent)
+{
+	const double clampedDivision = std::clamp(division, 1.0, static_cast<double>(DefaultTicksPerBar));
+	const int clampedGate = std::clamp(gatePercent, 1, 100);
+
+	std::vector<Note> result;
+	result.reserve(originals.size());
+	for (const Note& orig : originals)
+	{
+		const tick_t origStart = orig.pos();
+		const tick_t origLen = orig.length();
+		if (origLen <= 0)
+		{
+			result.push_back(orig);
+			continue;
+		}
+		const tick_t origEnd = origStart + origLen;
+		for (int k = 0; ; ++k)
+		{
+			const auto offset = static_cast<tick_t>(
+				std::llround((static_cast<double>(k) * DefaultTicksPerBar) / clampedDivision));
+			const tick_t sliceStart = origStart + offset;
+			if (sliceStart >= origEnd) { break; }
+
+			const auto nextOffset = static_cast<tick_t>(
+				std::llround((static_cast<double>(k + 1) * DefaultTicksPerBar) / clampedDivision));
+			const tick_t sliceEnd = std::min(origEnd, origStart + nextOffset);
+			const tick_t rawLen = sliceEnd - sliceStart;
+			if (rawLen <= 0) { continue; }
+
+			const tick_t gatedLen = (clampedGate == 100)
+				? rawLen
+				: std::max<tick_t>(1, static_cast<tick_t>(std::llround(rawLen * clampedGate / 100.0)));
+
+			Note slice(orig);
+			slice.setPos(TimePos(sliceStart));
+			slice.setLength(TimePos(gatedLen));
+			result.push_back(std::move(slice));
+		}
+	}
+	return result;
 }
 
 
