@@ -31,6 +31,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
 #include <QTimeLine>
@@ -49,6 +50,7 @@
 #include "embed.h"
 #include "GuiApplication.h"
 #include "KeyboardShortcuts.h"
+#include "Knob.h"
 #include "LcdSpinBox.h"
 #include "MainWindow.h"
 #include "MeterDialog.h"
@@ -200,6 +202,40 @@ SongEditor::SongEditor( Song * song ) :
 	m_timeSigDisplay = new MeterDialog( this, true );
 	m_timeSigDisplay->setModel( &m_song->m_timeSigModel );
 	transportLayout->addWidget(m_timeSigDisplay, 0, 1, 2, 1, Qt::AlignVCenter);
+
+	auto swingBox = new QWidget(transportDeck);
+	auto swingLayout = new QVBoxLayout(swingBox);
+	swingLayout->setContentsMargins(0, 0, 0, 0);
+	swingLayout->setSpacing(2);
+
+	m_swingKnob = new Knob(KnobType::Bright26, tr("SWING"), swingBox,
+		Knob::LabelRendering::LegacyFixedFontSize, tr("Global swing"));
+	m_swingKnob->setModel(&m_song->m_swingModel);
+	m_swingKnob->setHintText(tr("Global swing:"), "%");
+	m_swingKnob->setToolTip(tr("Global swing amount (0% = straight, ~67% = triplet, 100% = dotted)"));
+
+	m_swingGridButton = new QPushButton(swingBox);
+	m_swingGridButton->setCheckable(true);
+	m_swingGridButton->setFixedSize(44, 16);
+	m_swingGridButton->setStyleSheet("QPushButton { padding: 0px 4px; font-size: 10px; }");
+	m_swingGridButton->setFocusPolicy(Qt::NoFocus);
+	m_swingGridButton->setToolTip(tr("Toggle swing grid between 1/16 and 1/8 notes"));
+	auto syncSwingGridButton = [this]() {
+		const bool eighth = m_song->m_swingGridEighthModel.value();
+		m_swingGridButton->setChecked(eighth);
+		m_swingGridButton->setText(eighth ? tr("1/8") : tr("1/16"));
+	};
+	syncSwingGridButton();
+	connect(m_swingGridButton, &QPushButton::clicked, this, [this](bool checked) {
+		m_song->m_swingGridEighthModel.setValue(checked);
+	});
+	connect(&m_song->m_swingGridEighthModel, &BoolModel::dataChanged, this, syncSwingGridButton);
+
+	swingLayout->addWidget(m_swingKnob, 0, Qt::AlignHCenter);
+	swingLayout->addWidget(m_swingGridButton, 0, Qt::AlignHCenter);
+
+	transportLayout->addWidget(swingBox, 0, 2, 2, 1, Qt::AlignVCenter);
+
 	getGUI()->mainWindow()->addWidgetToToolBar(transportDeck);
 
 	getGUI()->mainWindow()->addSpacingToToolBar( 8 );

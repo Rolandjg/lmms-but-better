@@ -326,6 +326,27 @@ public:
 		return m_tempoModel;
 	}
 
+	enum class SwingGrid : int
+	{
+		Sixteenth = 0, //!< 1/16 note grid (12 ticks per step)
+		Eighth = 1     //!< 1/8 note grid (24 ticks per step)
+	};
+
+	FloatModel& swingModel() { return m_swingModel; }
+	const FloatModel& swingModel() const { return m_swingModel; }
+
+	BoolModel& swingGridEighthModel() { return m_swingGridEighthModel; }
+	const BoolModel& swingGridEighthModel() const { return m_swingGridEighthModel; }
+
+	SwingGrid swingGrid() const
+	{
+		return m_swingGridEighthModel.value() ? SwingGrid::Eighth : SwingGrid::Sixteenth;
+	}
+
+	//! Compute the non-destructive swing delay (in fractional ticks) for a note at @p posTicks.
+	//! @p swingPercent is 0..100 (0 = straight 50/50, ~66.7 = triplet 2:1, 100 = dotted 3:1).
+	static float swingDelayTicks(tick_t posTicks, float swingPercent, SwingGrid grid);
+
 	void exportProjectMidi(const std::filesystem::path& filePath) const;
 
 	inline void setLoadOnLaunch(bool value) { m_loadOnLaunch = value; }
@@ -429,6 +450,8 @@ private:
 	int m_oldTicksPerBar;
 	IntModel m_masterVolumeModel;
 	IntModel m_masterPitchModel;
+	FloatModel m_swingModel;
+	BoolModel m_swingGridEighthModel;
 
 	ControllerVector m_controllers;
 

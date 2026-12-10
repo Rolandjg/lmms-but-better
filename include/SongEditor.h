@@ -31,6 +31,7 @@
 #include "WheelAccumulator.h"
 
 class QLabel;
+class QPushButton;
 class QScrollBar;
 
 namespace lmms
@@ -47,6 +48,7 @@ namespace gui
 class ActionGroup;
 class AutomatableSlider;
 class ComboBox;
+class Knob;
 class LcdSpinBox;
 class MeterDialog;
 class PositionLine;
@@ -145,6 +147,8 @@ private:
 	PositionLine* m_positionLine;
 
 	MeterDialog * m_timeSigDisplay;
+	Knob * m_swingKnob;
+	QPushButton * m_swingGridButton;
 	AutomatableSlider * m_masterVolumeSlider;
 	AutomatableSlider * m_masterPitchSlider;
 

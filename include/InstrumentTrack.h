@@ -257,6 +257,16 @@ public:
 		return &m_useMasterPitchModel;
 	}
 
+	BoolModel* swingOverrideModel() { return &m_swingOverrideModel; }
+	const BoolModel* swingOverrideModel() const { return &m_swingOverrideModel; }
+
+	FloatModel* swingModel() { return &m_swingModel; }
+	const FloatModel* swingModel() const { return &m_swingModel; }
+
+	//! Resolve effective swing percentage (0..100):
+	//! track override -> pattern override -> global song swing.
+	float effectiveSwing(const class PatternTrack* patternTrack = nullptr) const;
+
 	void setPreviewMode( const bool );
 
 	bool isPreviewMode() const
@@ -353,6 +363,8 @@ private:
 	IntModel m_mpeChannelsModel;
 	IntModel m_mixerChannelModel;
 	BoolModel m_useMasterPitchModel;
+	BoolModel m_swingOverrideModel;
+	FloatModel m_swingModel;
 
 	Instrument * m_instrument;
 	InstrumentSoundShaping m_soundShaping;

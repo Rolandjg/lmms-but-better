@@ -80,6 +80,12 @@ public:
 		m_disabledTracks.removeAll( _track );
 	}
 
+	BoolModel* swingOverrideModel() { return &m_swingOverrideModel; }
+	const BoolModel* swingOverrideModel() const { return &m_swingOverrideModel; }
+
+	FloatModel* swingModel() { return &m_swingModel; }
+	const FloatModel* swingModel() const { return &m_swingModel; }
+
 protected:
 	inline QString nodeName() const override
 	{
@@ -89,6 +95,8 @@ protected:
 
 private:
 	QList<Track *> m_disabledTracks;
+	BoolModel m_swingOverrideModel;
+	FloatModel m_swingModel;
 
 	using infoMap = QMap<PatternTrack*, int>;
 	static infoMap s_infoMap;

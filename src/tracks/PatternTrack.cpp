@@ -41,7 +41,9 @@ PatternTrack::infoMap PatternTrack::s_infoMap;
 
 
 PatternTrack::PatternTrack(TrackContainer* tc) :
-	Track(Track::Type::Pattern, tc)
+	Track(Track::Type::Pattern, tc),
+	m_swingOverrideModel(false, this, tr("Override swing")),
+	m_swingModel(0.0f, 0.0f, 100.0f, 1.0f, this, tr("Pattern swing"))
 {
 	int patternNum = s_infoMap.size();
 	s_infoMap[this] = patternNum;
@@ -156,6 +158,8 @@ Clip* PatternTrack::createClip(const TimePos & pos)
 
 void PatternTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& _this, bool presetMode)
 {
+	m_swingOverrideModel.saveSettings(doc, _this, "swingoverride");
+	m_swingModel.saveSettings(doc, _this, "swing");
 //	_this.setAttribute( "icon", m_trackLabel->pixmapFile() );
 /*	_this.setAttribute( "current", s_infoMap[this] ==
 					engine::getPatternEditor()->currentPattern() );*/
@@ -177,6 +181,8 @@ void PatternTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& _th
 
 void PatternTrack::loadTrackSpecificSettings(const QDomElement& _this)
 {
+	m_swingOverrideModel.loadSettings(_this, "swingoverride");
+	m_swingModel.loadSettings(_this, "swing");
 /*	if( _this.attribute( "icon" ) != "" )
 	{
 		m_trackLabel->setPixmapFile( _this.attribute( "icon" ) );

@@ -35,6 +35,8 @@ class PatternTrack;
 namespace gui
 {
 
+class Knob;
+class LedCheckBox;
 class TrackLabelButton;
 
 
@@ -60,6 +62,8 @@ public slots:
 private:
 	PatternTrack* m_patternTrack;
 	TrackLabelButton * m_trackLabel;
+	LedCheckBox* m_swingOverrideLed;
+	Knob* m_swingKnob;
 } ;
 
 

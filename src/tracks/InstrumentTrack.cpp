@@ -69,6 +69,8 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 		this, tr("MPE member channels")),
 	m_mixerChannelModel(0, 0, 0, this, tr("Mixer channel")),
 	m_useMasterPitchModel(true, this, tr("Master pitch")),
+	m_swingOverrideModel(false, this, tr("Override swing")),
+	m_swingModel(0.0f, 0.0f, 100.0f, 1.0f, this, tr("Track swing")),
 	m_instrument(nullptr),
 	m_soundShaping(this),
 	m_arpeggio(this),
@@ -1000,7 +1002,19 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 				? 0
 				: (currentNote->endPos() - cur_start - noteOverlap) * frames_per_tick;
 
-			NotePlayHandle* notePlayHandle = NotePlayHandleManager::acquire(this, _offset, noteFrames, *currentNote);
+			f_cnt_t noteOffset = _offset;
+			if (currentNote->pos() == cur_start)
+			{
+				const float swingPct = effectiveSwing(pattern_track);
+				const float delayTicks = Song::swingDelayTicks(
+					_start.getTicks(), swingPct, Engine::getSong()->swingGrid());
+				if (delayTicks > 0.0f)
+				{
+					noteOffset += static_cast<f_cnt_t>(std::lround(delayTicks * frames_per_tick));
+				}
+			}
+
+			NotePlayHandle* notePlayHandle = NotePlayHandleManager::acquire(this, noteOffset, noteFrames, *currentNote);
 			notePlayHandle->setPatternTrack(pattern_track);
 			// are we playing global song?
 			if( _clip_num < 0 )
@@ -1054,6 +1068,8 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 	m_firstKeyModel.saveSettings(doc, thisElement, "firstkey");
 	m_lastKeyModel.saveSettings(doc, thisElement, "lastkey");
 	m_useMasterPitchModel.saveSettings( doc, thisElement, "usemasterpitch");
+	m_swingOverrideModel.saveSettings(doc, thisElement, "swingoverride");
+	m_swingModel.saveSettings(doc, thisElement, "swing");
 	m_microtuner.saveSettings(doc, thisElement);
 
 	// Save MIDI CC stuff
@@ -1129,6 +1145,8 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	m_firstKeyModel.loadSettings(thisElement, "firstkey");
 	m_lastKeyModel.loadSettings(thisElement, "lastkey");
 	m_useMasterPitchModel.loadSettings( thisElement, "usemasterpitch");
+	m_swingOverrideModel.loadSettings(thisElement, "swingoverride");
+	m_swingModel.loadSettings(thisElement, "swing");
 	m_microtuner.loadSettings(thisElement);
 
 	// clear effect-chain just in case we load an old preset without FX-data
@@ -1317,6 +1335,24 @@ void InstrumentTrack::autoAssignMidiDevice(bool assign)
 		m_midiPort.subscribeReadablePort(device, assign);
 		m_hasAutoMidiDev = assign;
 	}
+}
+
+
+float InstrumentTrack::effectiveSwing(const PatternTrack* patternTrack) const
+{
+	if (m_swingOverrideModel.value())
+	{
+		return m_swingModel.value();
+	}
+	if (patternTrack != nullptr && patternTrack->swingOverrideModel()->value())
+	{
+		return patternTrack->swingModel()->value();
+	}
+	if (const Song* song = Engine::getSong())
+	{
+		return song->swingModel().value();
+	}
+	return 0.0f;
 }
 
 

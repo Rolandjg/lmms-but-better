@@ -17,6 +17,7 @@ set(LMMS_TESTS
 	src/core/DetuneDspTest.cpp
 	src/core/FormantDspTest.cpp
 	src/core/TimelineTest.cpp
+	src/core/SwingTest.cpp
 	src/core/SongExportTest.cpp
 	src/core/ProjectPersistenceTest.cpp
 	src/core/LatencyCompensationTest.cpp

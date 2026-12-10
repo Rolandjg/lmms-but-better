@@ -75,6 +75,8 @@ Song::Song() :
 	m_oldTicksPerBar( DefaultTicksPerBar ),
 	m_masterVolumeModel( 100, 0, 200, this, tr( "Master volume" ) ),
 	m_masterPitchModel( 0, -12, 12, this, tr( "Master pitch" ) ),
+	m_swingModel( 0.0f, 0.0f, 100.0f, 1.0f, this, tr( "Global swing" ) ),
+	m_swingGridEighthModel( false, this, tr( "Swing 1/8 grid" ) ),
 	m_nLoadingTrack( 0 ),
 	m_fileName(),
 	m_oldFileName(),
@@ -929,6 +931,8 @@ void Song::clearProject()
 	m_tempoModel.reset();
 	m_masterVolumeModel.reset();
 	m_masterPitchModel.reset();
+	m_swingModel.reset();
+	m_swingGridEighthModel.reset();
 	m_timeSigModel.reset();
 
 	// Clear the m_oldAutomatedValues AutomatedValueMap
@@ -939,6 +943,8 @@ void Song::clearProject()
 									clear();
 	AutomationClip::globalAutomationClip( &m_masterPitchModel )->
 									clear();
+	AutomationClip::globalAutomationClip( &m_swingModel )->clear();
+	AutomationClip::globalAutomationClip( &m_swingGridEighthModel )->clear();
 
 	Engine::audioEngine()->doneChangeInModel();
 
@@ -1004,6 +1010,8 @@ void Song::createNewProject()
 	m_timeSigModel.reset();
 	m_masterVolumeModel.setInitValue( 100 );
 	m_masterPitchModel.setInitValue( 0 );
+	m_swingModel.setInitValue( 0.0f );
+	m_swingGridEighthModel.setInitValue( false );
 
 	QCoreApplication::instance()->processEvents();
 
@@ -1037,6 +1045,8 @@ void Song::createEmptyProject()
 	m_timeSigModel.reset();
 	m_masterVolumeModel.setInitValue( 100 );
 	m_masterPitchModel.setInitValue( 0 );
+	m_swingModel.setInitValue( 0.0f );
+	m_swingGridEighthModel.setInitValue( false );
 
 	QCoreApplication::instance()->processEvents();
 
@@ -1141,6 +1151,8 @@ void Song::loadProject( const QString & fileName )
 	m_timeSigModel.loadSettings( dataFile.head(), "timesig" );
 	m_masterVolumeModel.loadSettings( dataFile.head(), "mastervol" );
 	m_masterPitchModel.loadSettings( dataFile.head(), "masterpitch" );
+	m_swingModel.loadSettings( dataFile.head(), "swing" );
+	m_swingGridEighthModel.loadSettings( dataFile.head(), "swinggrid8th" );
 
 	getTimeline(PlayMode::Song).setLoopEnabled(false);
 
@@ -1335,6 +1347,8 @@ DataFile Song::toDataFile(bool withGuiState)
 	m_timeSigModel.saveSettings( dataFile, dataFile.head(), "timesig" );
 	m_masterVolumeModel.saveSettings( dataFile, dataFile.head(), "mastervol" );
 	m_masterPitchModel.saveSettings( dataFile, dataFile.head(), "masterpitch" );
+	m_swingModel.saveSettings( dataFile, dataFile.head(), "swing" );
+	m_swingGridEighthModel.saveSettings( dataFile, dataFile.head(), "swinggrid8th" );
 
 	saveState( dataFile, dataFile.content() );
 
@@ -1662,5 +1676,31 @@ void Song::setKeymap(unsigned int index, std::shared_ptr<Keymap> newMap)
 	std::atomic_store(&m_keymaps[index], newMap);
 	emit keymapListChanged(index);
 	Engine::audioEngine()->doneChangeInModel();
+}
+
+
+float Song::swingDelayTicks(tick_t posTicks, float swingPercent, SwingGrid grid)
+{
+	const float clamped = std::clamp(swingPercent, 0.0f, 100.0f);
+	if (clamped <= 0.0f)
+	{
+		return 0.0f;
+	}
+
+	// DefaultTicksPerBar = 192 -> 1/16 note = 12 ticks (pair = 24), 1/8 note = 24 ticks (pair = 48)
+	const int stepTicks = (grid == SwingGrid::Eighth)
+		? (DefaultTicksPerBar / 8)
+		: (DefaultTicksPerBar / 16);
+	const int pairTicks = stepTicks * 2;
+	const int rem = ((posTicks % pairTicks) + pairTicks) % pairTicks;
+
+	// Triangle weight peaking at 1.0 on the off-beat (rem == stepTicks) and 0.0 on the beat (rem == 0).
+	// Smoothly interpolates humanized/off-grid notes while remaining strictly monotonic.
+	const float phase = static_cast<float>(rem) / static_cast<float>(pairTicks);
+	const float weight = 1.0f - std::abs(2.0f * phase - 1.0f);
+
+	// At 100% swing, off-beat shifts by half a step (75/25 feel); ~66.7% gives exact 2:1 triplet swing.
+	const float maxDelayTicks = 0.5f * static_cast<float>(stepTicks);
+	return (clamped / 100.0f) * maxDelayTicks * weight;
 }
 } // namespace lmms

@@ -45,6 +45,7 @@
 #include "InstrumentTrackWindow.h"
 #include "KeyboardShortcuts.h"
 #include "Knob.h"
+#include "LedCheckBox.h"
 #include "MainWindow.h"
 #include "MidiClient.h"
 #include "MidiCCRackView.h"
@@ -94,6 +95,23 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	m_panningKnob->setModel( &_it->m_panningModel );
 	m_panningKnob->setHintText(tr("Panning:"), "%");
 	m_panningKnob->show();
+
+	m_swingOverrideLed = new LedCheckBox(getTrackSettingsWidget(), tr("Override swing"), LedCheckBox::LedColor::Green);
+	m_swingOverrideLed->setModel(&_it->m_swingOverrideModel);
+	m_swingOverrideLed->setToolTip(tr("Override global/pattern swing for this track"));
+	m_swingOverrideLed->show();
+
+	m_swingKnob = new Knob(KnobType::Small17, tr("SWG"), getTrackSettingsWidget(), Knob::LabelRendering::LegacyFixedFontSize, tr("Swing"));
+	m_swingKnob->setModel(&_it->m_swingModel);
+	m_swingKnob->setHintText(tr("Swing:"), "%");
+	m_swingKnob->setToolTip(tr("Track swing amount (dragging enables override)"));
+	m_swingKnob->show();
+	connect(m_swingKnob, &Knob::sliderPressed, this, [this]() {
+		if (auto* track = model(); track && !track->swingOverrideModel()->value())
+		{
+			track->swingOverrideModel()->setValue(true);
+		}
+	});
 
 	m_midiMenu = new QMenu( tr( "MIDI" ), this );
 
@@ -149,6 +167,8 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);
 	layout->addWidget(m_panningKnob);
+	layout->addWidget(m_swingOverrideLed);
+	layout->addWidget(m_swingKnob);
 	masterLayout->addLayout(layout);
 	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
 
@@ -271,6 +291,8 @@ void InstrumentTrackView::modelChanged()
 	TrackView::modelChanged();
 	auto st = castModel<InstrumentTrack>();
 	m_mixerChannelNumber->setModel(&st->m_mixerChannelModel);
+	m_swingOverrideLed->setModel(&st->m_swingOverrideModel);
+	m_swingKnob->setModel(&st->m_swingModel);
 }
 
 void InstrumentTrackView::dragEnterEvent( QDragEnterEvent * _dee )

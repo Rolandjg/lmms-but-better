@@ -31,6 +31,8 @@
 #include "ComboBox.h"
 #include "DataFile.h"
 #include "embed.h"
+#include "Knob.h"
+#include "LedCheckBox.h"
 #include "MainWindow.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
@@ -277,7 +279,8 @@ void PatternEditor::cloneClip()
 
 PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	Editor(false),
-	m_editor(new PatternEditor(ps))
+	m_editor(new PatternEditor(ps)),
+	m_ps(ps)
 {
 	setWindowIcon(embed::getIcon("pattern_track_btn"));
 	setWindowTitle(tr("Pattern Editor"));
@@ -311,6 +314,24 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 
 	patternSelectionToolBar->addWidget(m_patternComboBox);
 
+	m_swingOverrideLed = new LedCheckBox(patternSelectionToolBar, tr("Override swing"), LedCheckBox::LedColor::Green);
+	m_swingOverrideLed->setToolTip(tr("Override global swing for the current pattern"));
+	patternSelectionToolBar->addWidget(m_swingOverrideLed);
+
+	m_swingKnob = new Knob(KnobType::Small17, tr("SWG"), patternSelectionToolBar,
+		Knob::LabelRendering::LegacyFixedFontSize, tr("Pattern swing"));
+	m_swingKnob->setHintText(tr("Pattern swing:"), "%");
+	m_swingKnob->setToolTip(tr("Current pattern swing amount (dragging enables override)"));
+	patternSelectionToolBar->addWidget(m_swingKnob);
+	connect(m_swingKnob, &Knob::sliderPressed, this, [this]() {
+		if (auto* pt = PatternTrack::findPatternTrack(m_ps->currentPattern());
+			pt && !pt->swingOverrideModel()->value())
+		{
+			pt->swingOverrideModel()->setValue(true);
+		}
+	});
+	syncPatternSwingModels();
+
 
 	// Track actions
 	DropToolBar *trackAndStepActionsToolBar = addDropToolBarToTop(tr("Track and step actions"));
@@ -341,6 +362,10 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	connect(&ps->m_patternComboBoxModel, SIGNAL(dataChanged()),
 			m_editor, SLOT(updatePosition()));
 	connect(&ps->m_patternComboBoxModel, &ComboBoxModel::dataChanged, m_editor, &PatternEditor::updateMaxSteps);
+	connect(&ps->m_patternComboBoxModel, &ComboBoxModel::dataChanged,
+			this, &PatternEditorWindow::syncPatternSwingModels);
+	connect(&ps->m_patternComboBoxModel, &ComboBoxModel::propertiesChanged,
+			this, &PatternEditorWindow::syncPatternSwingModels);
 
 	auto viewNext = new QAction(this);
 	connect(viewNext, SIGNAL(triggered()), m_patternComboBox, SLOT(selectNext()));
@@ -376,6 +401,26 @@ void PatternEditorWindow::play()
 void PatternEditorWindow::stop()
 {
 	Engine::getSong()->stop();
+}
+
+
+void PatternEditorWindow::syncPatternSwingModels()
+{
+	PatternTrack* pt = PatternTrack::findPatternTrack(m_ps->currentPattern());
+	if (pt != nullptr)
+	{
+		m_swingOverrideLed->setModel(pt->swingOverrideModel());
+		m_swingKnob->setModel(pt->swingModel());
+		m_swingOverrideLed->setEnabled(true);
+		m_swingKnob->setEnabled(true);
+	}
+	else
+	{
+		m_swingOverrideLed->unsetModel();
+		m_swingKnob->unsetModel();
+		m_swingOverrideLed->setEnabled(false);
+		m_swingKnob->setEnabled(false);
+	}
 }
 
 

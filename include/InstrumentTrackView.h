@@ -36,6 +36,7 @@ namespace lmms::gui
 
 class InstrumentTrackWindow;
 class Knob;
+class LedCheckBox;
 class MidiCCRackView;
 class MixerChannelLcdSpinBox;
 class TrackContainerView;
@@ -109,6 +110,8 @@ private:
 	MixerChannelLcdSpinBox* m_mixerChannelNumber;
 	Knob * m_volumeKnob;
 	Knob * m_panningKnob;
+	LedCheckBox* m_swingOverrideLed;
+	Knob* m_swingKnob;
 	FadeButton * m_activityIndicator;
 
 	QMenu * m_midiMenu;

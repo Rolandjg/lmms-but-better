@@ -37,6 +37,8 @@ namespace gui
 {
 
 class ComboBox;
+class Knob;
+class LedCheckBox;
 class TimeLineWidget;
 
 
@@ -95,8 +97,14 @@ public slots:
 	void play() override;
 	void stop() override;
 
+private slots:
+	void syncPatternSwingModels();
+
 private:
+	PatternStore* m_ps;
 	ComboBox* m_patternComboBox;
+	LedCheckBox* m_swingOverrideLed;
+	Knob* m_swingKnob;
 };
 
 
