@@ -22,6 +22,7 @@ set(LMMS_TESTS
 	src/core/LatencyCompensationTest.cpp
 	src/core/SampleClipFadeTest.cpp
 	src/core/SampleClipCacheTest.cpp
+	src/core/SampleMapEngineTest.cpp
 	src/core/ScriptApiTest.cpp
 	src/core/PerformanceRegressionTest.cpp
 	src/core/AppBootSmokeTest.cpp
@@ -40,6 +41,7 @@ set(LMMS_TESTS
 	src/gui/WorkspaceControlsTest.cpp
 	src/gui/AutomationClipViewTest.cpp
 	src/gui/SongEditorShortcutsTest.cpp
+	src/gui/SampleMapWindowTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -222,6 +224,10 @@ set_tests_properties(SongEditorShortcutsTest PROPERTIES
 
 set_tests_properties(WorkspaceControlsTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+	TIMEOUT 60)
+
+set_tests_properties(SampleMapWindowTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
 set_target_properties(BounceFreezeTest PROPERTIES ENABLE_EXPORTS ON)

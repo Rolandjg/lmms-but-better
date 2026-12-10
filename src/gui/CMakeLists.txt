@@ -39,6 +39,7 @@ SET(LMMS_SRCS
 	gui/PluginBrowser.cpp
 	gui/ProjectNotes.cpp
 	gui/RowTableView.cpp
+	gui/SampleMapWindow.cpp
 	gui/SampleTrackWindow.cpp
 	gui/ScriptConsole.cpp
 	gui/SampleThumbnail.cpp

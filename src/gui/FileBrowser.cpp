@@ -62,6 +62,7 @@
 #include "PresetPreviewPlayHandle.h"
 #include "Sample.h"
 #include "SampleClip.h"
+#include "SampleMapWindow.h"
 #include "SamplePlayHandle.h"
 #include "SampleTrack.h"
 #include "Song.h"
@@ -90,6 +91,7 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 	, m_dirsAsItems(dirs_as_items)
 	, m_userDir(userDir)
 	, m_factoryDir(factoryDir)
+	, m_browserTitle(title)
 {
 	setWindowTitle( tr( "Browser" ) );
 
@@ -118,6 +120,15 @@ FileBrowser::FileBrowser(Type type, const QString& directories, const QString& f
 
 	searchWidgetLayout->addWidget( m_filterEdit );
 	searchWidgetLayout->addSpacing( 5 );
+	if (m_filter.contains(QStringLiteral("*.wav"), Qt::CaseInsensitive)
+		|| m_filter.contains(QStringLiteral("*.ogg"), Qt::CaseInsensitive))
+	{
+		auto sampleMapBtn = new QPushButton(embed::getIcon("analysis"), QString(), searchWidget);
+		sampleMapBtn->setToolTip(tr("Open 2D Sample Map"));
+		connect(sampleMapBtn, &QPushButton::clicked, this, &FileBrowser::openSampleMap);
+		searchWidgetLayout->addWidget(sampleMapBtn);
+		searchWidgetLayout->addSpacing(3);
+	}
 	searchWidgetLayout->addWidget( reload_btn );
 
 	addContentWidget( searchWidget );
@@ -361,6 +372,23 @@ void FileBrowser::giveFocusToFilter()
 		m_filterEdit->setFocus();
 		m_filterEdit->selectAll();
 	}
+}
+
+void FileBrowser::openSampleMap()
+{
+	auto paths = m_directories.isEmpty() ? QStringList{} : m_directories.split('*');
+	if (m_showUserContent && !m_showUserContent->isChecked())
+	{
+		paths.removeAll(m_userDir);
+	}
+	if (m_showFactoryContent && !m_showFactoryContent->isChecked())
+	{
+		paths.removeAll(m_factoryDir);
+	}
+	paths.removeAll(QString());
+
+	const bool includeHidden = m_showHiddenContent && m_showHiddenContent->isChecked();
+	SampleMapWindow::openForDirectories(paths, m_browserTitle, includeHidden);
 }
 
 
@@ -671,6 +699,12 @@ void FileBrowserTreeWidget::contextMenuEvent(QContextMenuEvent* e)
 	case TypeDirectoryItem: {
 		auto dir = dynamic_cast<Directory*>(item);
 		const auto path = QFileInfo{dir->fullName()}.absoluteFilePath();
+		const auto allPaths = dir->allFullNames();
+		const auto dirLabel = dir->text(0);
+
+		contextMenu.addAction(embed::getIcon("analysis"), tr("Open in Sample Map"), [allPaths, dirLabel] {
+			SampleMapWindow::openForDirectories(allPaths, dirLabel);
+		});
 
 		contextMenu.addAction(embed::getIcon("folder"), tr("Open in %1").arg(fileManager), [=] {
 			FileRevealer::openDir(dir->fullName());

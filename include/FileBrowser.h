@@ -88,6 +88,7 @@ private slots:
 	void reloadTree();
 	void expandItems(const QList<QString>& expandedDirs, QTreeWidgetItem* item = nullptr);
 	void giveFocusToFilter();
+	void openSampleMap();
 
 private:
 	void keyPressEvent( QKeyEvent * ke ) override;
@@ -127,6 +128,7 @@ private:
 	QBoxLayout *outerLayout = nullptr;
 	QString m_userDir;
 	QString m_factoryDir;
+	QString m_browserTitle;
 	QList<QString> m_savedExpandedDirs;
 	QString m_previousFilterValue;
 } ;
@@ -216,6 +218,16 @@ public:
 	inline void addDirectory( const QString & dir )
 	{
 		m_directories.push_back( dir );
+	}
+
+	QStringList allFullNames() const
+	{
+		QStringList result;
+		for (const auto& d : m_directories)
+		{
+			result.append(fullName(d));
+		}
+		return result;
 	}
 
 

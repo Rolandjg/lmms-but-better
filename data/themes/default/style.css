@@ -1418,3 +1418,22 @@ lmms--gui--LmmsPalette {
 	qproperty-highlight: #173d2b;
 	qproperty-highlightedText: #ffffff;
 }
+
+lmms--gui--SampleMapWindow {
+	background-color: #1d2025;
+}
+
+lmms--gui--SampleMapWindow QLabel {
+	color: #dce2ea;
+}
+
+lmms--gui--SampleMapCanvas {
+	qproperty-backgroundColor: #0e1013;
+	qproperty-gridColor: #1c2026;
+	qproperty-defaultDotColor: #748fab;
+	qproperty-highlightColor: #1de276;
+	qproperty-textColor: #dce2ea;
+	qproperty-dimTextColor: #8d96a3;
+	qproperty-panelColor: #171a1e;
+	qproperty-borderColor: #2d323a;
+}
