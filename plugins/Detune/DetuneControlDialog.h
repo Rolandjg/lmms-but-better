@@ -45,11 +45,10 @@ public:
 };
 
 
-//! Interactive unison constellation & voice fan visualizer.
-//! Plots every active voice in stereo (horizontal) x detune (vertical) space with harmonic
-//! prism arcs, live drift animation, scatter trails, a stereo scope ribbon and a phase
-//! correlation bar. Drag to shape Detune (vertical) and Width (horizontal), scroll to change
-//! Voices, double-click to reset.
+//! Interactive unison voice-distribution & stereo-spread display.
+//! Plots every active voice in stereo (horizontal) x detune (vertical) space with live drift,
+//! scatter ticks, stereo waveform trace, and phase correlation meter.
+//! Drag to shape Detune (vertical) and Width (horizontal), scroll to change Voices, double-click to reset.
 class DetuneDisplay : public QWidget
 {
 	Q_OBJECT
@@ -57,7 +56,7 @@ public:
 	DetuneDisplay(DetuneControls* controls, QWidget* parent);
 	~DetuneDisplay() override = default;
 
-	QSize sizeHint() const override { return QSize(560, 212); }
+	QSize sizeHint() const override { return QSize(560, 196); }
 
 protected:
 	void paintEvent(QPaintEvent*) override;

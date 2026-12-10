@@ -26,11 +26,11 @@
 #include <cmath>
 #include <numbers>
 
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRadialGradient>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -67,60 +67,6 @@ QColor blendColor(const QColor& a, const QColor& b, float t)
 		a.alphaF() + (b.alphaF() - a.alphaF()) * t);
 }
 
-//! A row of knobs under a flat modern section title
-QWidget* makeGroup(QWidget* parent, const QString& title, std::initializer_list<QWidget*> widgets)
-{
-	auto group = new QWidget(parent);
-	auto layout = new QVBoxLayout(group);
-	layout->setContentsMargins(0, 0, 0, 0);
-	layout->setSpacing(4);
-	layout->addWidget(new ModernHeader(title, group));
-	auto row = new QHBoxLayout();
-	row->setSpacing(6);
-	for (auto w : widgets) { row->addWidget(w, 0, Qt::AlignBottom); }
-	row->addStretch(1);
-	layout->addLayout(row);
-	return group;
-}
-
-//! Small vector prism/tuning-fork emblem drawn in the top-left of the display
-void drawDetuneEmblem(QPainter& p, QPointF center, float radius, const QColor& accent, const QColor& secondary)
-{
-	p.save();
-	p.setRenderHint(QPainter::Antialiasing, true);
-
-	// Three fanned unison arcs radiating from a glowing stem
-	const QPointF stemBottom(center.x(), center.y() + radius * 0.85f);
-	const QPointF split(center.x(), center.y() + radius * 0.15f);
-
-	p.setPen(QPen(withAlpha(accent, 0.9f), 1.5, Qt::SolidLine, Qt::RoundCap));
-	p.drawLine(stemBottom, split);
-
-	// Left, center, and right prongs
-	QPainterPath leftProng;
-	leftProng.moveTo(split);
-	leftProng.quadTo(QPointF(center.x() - radius * 0.85f, center.y() - radius * 0.05f),
-		QPointF(center.x() - radius * 0.72f, center.y() - radius * 0.85f));
-	p.setPen(QPen(withAlpha(accent, 0.85f), 1.35, Qt::SolidLine, Qt::RoundCap));
-	p.drawPath(leftProng);
-
-	QPainterPath rightProng;
-	rightProng.moveTo(split);
-	rightProng.quadTo(QPointF(center.x() + radius * 0.85f, center.y() - radius * 0.05f),
-		QPointF(center.x() + radius * 0.72f, center.y() - radius * 0.85f));
-	p.setPen(QPen(withAlpha(secondary, 0.9f), 1.35, Qt::SolidLine, Qt::RoundCap));
-	p.drawPath(rightProng);
-
-	p.setPen(QPen(withAlpha(accent, 1.f), 1.5, Qt::SolidLine, Qt::RoundCap));
-	p.drawLine(split, QPointF(center.x(), center.y() - radius * 0.92f));
-
-	// Tiny bright crown dot
-	p.setPen(Qt::NoPen);
-	p.setBrush(accent);
-	p.drawEllipse(QPointF(center.x(), center.y() - radius * 0.92f), 1.6, 1.6);
-	p.restore();
-}
-
 } // namespace
 
 
@@ -135,7 +81,7 @@ DetuneControlDialog::DetuneControlDialog(DetuneControls* controls) :
 	root->setSpacing(6);
 	root->setSizeConstraint(QLayout::SetFixedSize);
 
-	// Top bar: presets, unison curve/stack mode, and clean bass toggle
+	// Top bar: preset selector, unison spread mode, and low-end preserve toggle
 	auto top = new QHBoxLayout();
 	top->setSpacing(6);
 
@@ -184,62 +130,74 @@ DetuneControlDialog::DetuneControlDialog(DetuneControls* controls) :
 	displayRow->addWidget(new ModernMeter(this, &c->m_outPeakL, &c->m_outPeakR));
 	root->addLayout(displayRow);
 
-	// Unison core controls
-	auto voicesWrap = new QWidget(this);
+	// Three recessed LMMS ModernSection racks (Unison | Character | Output)
+	auto sections = new QHBoxLayout();
+	sections->setSpacing(6);
+
+	// --- Unison ---
+	auto unison = new ModernSection(tr("Unison"), this);
+	auto voicesWrap = new QWidget(unison);
 	auto voicesLayout = new QVBoxLayout(voicesWrap);
-	voicesLayout->setContentsMargins(0, 0, 2, 5);
+	voicesLayout->setContentsMargins(0, 0, 2, 2);
 	voicesLayout->setSpacing(0);
 	auto voicesBox = new LcdSpinBox(2, voicesWrap, "Voices");
 	voicesBox->setModel(&c->m_voicesModel);
 	voicesBox->setLabel(tr("VOICES"));
+	voicesBox->setMarginWidth(3);
 	voicesBox->setToolTip(tr("Number of stacked unison voices (1 to 16)"));
 	voicesLayout->addWidget(voicesBox, 0, Qt::AlignCenter);
 
-	auto detuneKnob = modern::makeKnob(this, &c->m_detuneModel, tr("DETUNE"), tr("Detune spread:"), " cents");
+	auto detuneKnob = modern::makeKnob(unison, &c->m_detuneModel, tr("DETUNE"), tr("Detune spread:"), " cents");
 	detuneKnob->setToolTip(tr("Maximum pitch detune of the outermost voices (up to ±100 cents / ±1 semitone)"));
 
-	auto blendKnob = modern::makeKnob(this, &c->m_blendModel, tr("BLEND"), tr("Voice blend:"), "%");
+	auto blendKnob = modern::makeKnob(unison, &c->m_blendModel, tr("BLEND"), tr("Voice blend:"), "%");
 	blendKnob->setToolTip(tr("Balances center vs outer voices: 0% center only, 50% equal, 100% wide outer wings"));
 
-	auto widthKnob = modern::makeKnob(this, &c->m_widthModel, tr("WIDTH"), tr("Stereo width:"), "%");
+	auto widthKnob = modern::makeKnob(unison, &c->m_widthModel, tr("WIDTH"), tr("Stereo width:"), "%");
 	widthKnob->setToolTip(tr("Stereo pan spread of the unison voices (0% mono stack, 100% full L-R fan)"));
 
-	auto unisonGroup = makeGroup(this, tr("UNISON"), {voicesWrap, detuneKnob, blendKnob, widthKnob});
+	unison->grid()->addWidget(voicesWrap, 0, 0, Qt::AlignBottom | Qt::AlignHCenter);
+	unison->grid()->addWidget(detuneKnob, 0, 1, Qt::AlignBottom | Qt::AlignHCenter);
+	unison->grid()->addWidget(blendKnob, 0, 2, Qt::AlignBottom | Qt::AlignHCenter);
+	unison->grid()->addWidget(widthKnob, 0, 3, Qt::AlignBottom | Qt::AlignHCenter);
+	sections->addWidget(unison);
 
-	// Motion & character controls
-	auto scatterKnob = modern::makeKnob(this, &c->m_scatterModel, tr("SCATTER"), tr("Voice scatter:"), " ms");
+	// --- Character ---
+	auto character = new ModernSection(tr("Character"), this);
+	auto scatterKnob = modern::makeKnob(character, &c->m_scatterModel, tr("SCATTER"), tr("Voice scatter:"), " ms");
 	scatterKnob->setToolTip(tr("Staggers each voice's timing to prevent hollow comb-filtering and add depth"));
 
-	auto driftKnob = modern::makeKnob(this, &c->m_driftModel, tr("DRIFT"), tr("Analog drift:"), "%");
+	auto driftKnob = modern::makeKnob(character, &c->m_driftModel, tr("DRIFT"), tr("Analog drift:"), "%");
 	driftKnob->setToolTip(tr("Independent slow pitch wandering per voice for organic analog motion"));
 
-	auto rateKnob = modern::makeKnob(this, &c->m_rateModel, tr("RATE"), tr("Drift rate:"), " Hz");
+	auto rateKnob = modern::makeKnob(character, &c->m_rateModel, tr("RATE"), tr("Drift rate:"), " Hz");
 	rateKnob->setToolTip(tr("Speed of the per-voice organic pitch drift"));
 
-	auto sizeKnob = modern::makeKnob(this, &c->m_sizeModel, tr("SIZE"), tr("Grain window:"), " ms");
+	auto sizeKnob = modern::makeKnob(character, &c->m_sizeModel, tr("SIZE"), tr("Grain window:"), " ms");
 	sizeKnob->setToolTip(tr("Pitch-shifter window length: shorter stays snappy on drums, longer is silkier on pads"));
 
-	auto motionGroup = makeGroup(this, tr("CHARACTER"), {scatterKnob, driftKnob, rateKnob, sizeKnob});
+	character->grid()->addWidget(scatterKnob, 0, 0, Qt::AlignBottom | Qt::AlignHCenter);
+	character->grid()->addWidget(driftKnob, 0, 1, Qt::AlignBottom | Qt::AlignHCenter);
+	character->grid()->addWidget(rateKnob, 0, 2, Qt::AlignBottom | Qt::AlignHCenter);
+	character->grid()->addWidget(sizeKnob, 0, 3, Qt::AlignBottom | Qt::AlignHCenter);
+	sections->addWidget(character);
 
-	// Tone & output controls
-	auto toneKnob = modern::makeKnob(this, &c->m_toneModel, tr("TONE"), tr("Tone:"), "%");
+	// --- Output ---
+	auto output = new ModernSection(tr("Output"), this);
+	auto toneKnob = modern::makeKnob(output, &c->m_toneModel, tr("TONE"), tr("Tone:"), "%");
 	toneKnob->setToolTip(tr("Shapes the detuned voices: negative warms/darkens like tape, positive adds airy shimmer"));
 
-	auto mixKnob = modern::makeKnob(this, &c->m_mixModel, tr("MIX"), tr("Dry/wet mix:"), "%");
+	auto mixKnob = modern::makeKnob(output, &c->m_mixModel, tr("MIX"), tr("Dry/wet mix:"), "%");
 	mixKnob->setToolTip(tr("Blends the raw input with the detuned unison cloud"));
 
-	auto gainKnob = modern::makeKnob(this, &c->m_gainModel, tr("GAIN"), tr("Output gain:"), " dB");
+	auto gainKnob = modern::makeKnob(output, &c->m_gainModel, tr("GAIN"), tr("Output gain:"), " dB");
 	gainKnob->setToolTip(tr("Output level trim"));
 
-	auto outputGroup = makeGroup(this, tr("OUTPUT"), {toneKnob, mixKnob, gainKnob});
+	output->grid()->addWidget(toneKnob, 0, 0, Qt::AlignBottom | Qt::AlignHCenter);
+	output->grid()->addWidget(mixKnob, 0, 1, Qt::AlignBottom | Qt::AlignHCenter);
+	output->grid()->addWidget(gainKnob, 0, 2, Qt::AlignBottom | Qt::AlignHCenter);
+	sections->addWidget(output);
 
-	auto sections = new QHBoxLayout();
-	sections->setSpacing(12);
-	sections->addWidget(unisonGroup);
-	sections->addStretch(1);
-	sections->addWidget(motionGroup);
-	sections->addStretch(1);
-	sections->addWidget(outputGroup);
 	root->addLayout(sections);
 }
 
@@ -272,7 +230,8 @@ DetuneDisplay::DetuneDisplay(DetuneControls* controls, QWidget* parent) :
 
 QRectF DetuneDisplay::plotRect() const
 {
-	return QRectF(rect()).adjusted(10, 26, -10, -24);
+	// Left gutter for pitch labels (+100c / 0c / -100c), bottom room for L/C/R axis + footer bar
+	return QRectF(rect()).adjusted(42, 20, -14, -34);
 }
 
 
@@ -304,7 +263,6 @@ void DetuneDisplay::tick()
 	}
 	else
 	{
-		// When idle, gently relax correlation meter to reflect current stereo width
 		const float width = m_controls->m_widthModel.value() * 0.01f;
 		const float voices = static_cast<float>(m_controls->m_voicesModel.value());
 		const float idleCorr = voices <= 1.f ? 1.f : (1.f - 0.65f * width);
@@ -326,7 +284,6 @@ void DetuneDisplay::paintEvent(QPaintEvent*)
 	const QColor secondary = modern::secondaryColor();
 	const QColor warning = modern::warningColor();
 	const QColor grid = modern::gridColor();
-	const QColor text = modern::textColor();
 	const QColor dimText = modern::dimTextColor();
 
 	const QRectF plot = plotRect();
@@ -341,24 +298,11 @@ void DetuneDisplay::paintEvent(QPaintEvent*)
 	const bool keepBass = m_controls->m_keepBassModel.value();
 	const bool hasStack = (mode == detune::Mode::Octave || mode == detune::Mode::Fifth) && voices >= 2;
 
-	// Ambient center prism glow reactive to live signal energy
-	{
-		const QPointF glowCenter(plot.center().x(), plot.center().y() + plot.height() * 0.08);
-		const float glowRadius = static_cast<float>(plot.width() * 0.42);
-		QRadialGradient aura(glowCenter, glowRadius);
-		aura.setColorAt(0.0, withAlpha(accent, 0.09f + 0.14f * m_smoothEnergy));
-		aura.setColorAt(0.55, withAlpha(secondary, 0.03f + 0.05f * m_smoothEnergy));
-		aura.setColorAt(1.0, Qt::transparent);
-		p.setPen(Qt::NoPen);
-		p.setBrush(aura);
-		p.drawRect(area.adjusted(1, 1, -1, -1));
-	}
-
 	// Coordinate mapping inside plot:
 	//   Horizontal: pan in [-1, +1] -> [plot.left() + padX, plot.right() - padX]
-	//   Vertical: detune in [-115c, +115c] (and an upper harmonic shelf when Octave/Fifth is active)
-	const float padX = 22.f;
-	const float stackBandH = hasStack ? 36.f : 0.f;
+	//   Vertical: detune in [-112c, +112c] (plus upper harmonic shelf for Octave/Fifth modes)
+	const float padX = 12.f;
+	const float stackBandH = hasStack ? 32.f : 0.f;
 	const QRectF mainBand(plot.left() + padX, plot.top() + stackBandH,
 		plot.width() - 2.f * padX, plot.height() - stackBandH);
 	const float centerX = static_cast<float>(mainBand.center().x());
@@ -372,16 +316,17 @@ void DetuneDisplay::paintEvent(QPaintEvent*)
 		if (hasStack && stackSt > 0.5f)
 		{
 			const float localCents = cents - stackSt * 100.f;
-			const float bandCenter = static_cast<float>(plot.top() + stackBandH * 0.46);
+			const float bandCenter = static_cast<float>(plot.top() + stackBandH * 0.45);
 			return bandCenter - std::clamp(localCents / maxVisualCents, -1.f, 1.f) * (stackBandH * 0.34f);
 		}
 		return zeroY - std::clamp(cents / maxVisualCents, -1.f, 1.f) * static_cast<float>(mainBand.height() * 0.46);
 	};
 
-	// Subtle grid lines
-	p.setFont(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
-	const QFontMetricsF fm(p.font());
+	const QFont smallFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
+	p.setFont(smallFont);
+	const QFontMetricsF fm(smallFont);
 
+	// Crisp hairline grid matching LMMS's DualFilter / Flanger / Limiter displays
 	p.setPen(QPen(grid, 1));
 	for (float panTick : {-1.f, -0.5f, 0.f, 0.5f, 1.f})
 	{
@@ -394,85 +339,70 @@ void DetuneDisplay::paintEvent(QPaintEvent*)
 		p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
 	}
 
-	// Highlighted 0-cent center horizon line
-	{
-		QPen zeroPen(withAlpha(accent, 0.28f), 1, Qt::DashLine);
-		p.setPen(zeroPen);
-		p.drawLine(QPointF(plot.left(), zeroY), QPointF(plot.right(), zeroY));
-	}
+	// 0c center reference line (matches DualFilter / Flanger 0 dB dashed line)
+	p.setPen(QPen(QColor(255, 255, 255, 50), 1, Qt::DashLine));
+	p.drawLine(QPointF(plot.left(), zeroY), QPointF(plot.right(), zeroY));
 
 	// Harmonic stack shelf divider when Octave or Fifth mode is active
 	if (hasStack)
 	{
 		const float dividerY = static_cast<float>(plot.top() + stackBandH - 2.f);
-		p.setPen(QPen(withAlpha(warning, 0.26f), 1, Qt::DotLine));
+		p.setPen(QPen(withAlpha(warning, 0.35f), 1, Qt::DashLine));
 		p.drawLine(QPointF(plot.left(), dividerY), QPointF(plot.right(), dividerY));
 
-		p.setPen(withAlpha(warning, 0.8f));
-		const QString shelfLabel = (mode == detune::Mode::Octave) ? tr("+12 st") : tr("+7 st");
-		p.drawText(QPointF(plot.left() + 2, plot.top() + fm.capHeight() + 1), shelfLabel);
+		p.setPen(warning);
+		const QString shelfLabel = (mode == detune::Mode::Octave) ? tr("+12st") : tr("+7st");
+		p.drawText(QRectF(area.left() + 4, plot.top() + 2, plot.left() - area.left() - 8, 12),
+			Qt::AlignRight | Qt::AlignVCenter, shelfLabel);
 	}
 
-	// Pitch axis tick labels on the left margin
-	p.setPen(withAlpha(dimText, 0.72f));
-	p.drawText(QPointF(plot.left() + 2, yForCents(100.f, 0.f) + fm.capHeight() * 0.35), QStringLiteral("+100c"));
-	p.drawText(QPointF(plot.left() + 2, zeroY - 3), QStringLiteral("0c"));
-	p.drawText(QPointF(plot.left() + 2, yForCents(-100.f, 0.f) + fm.capHeight() * 0.35), QStringLiteral("-100c"));
+	// Pitch axis labels cleanly aligned in the dedicated left gutter
+	p.setPen(dimText);
+	const qreal labelW = plot.left() - area.left() - 8;
+	p.drawText(QRectF(area.left() + 4, yForCents(100.f, 0.f) - 6, labelW, 12),
+		Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("+100c"));
+	p.drawText(QRectF(area.left() + 4, zeroY - 6, labelW, 12),
+		Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("0c"));
+	p.drawText(QRectF(area.left() + 4, yForCents(-100.f, 0.f) - 6, labelW, 12),
+		Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("-100c"));
 
-	// Live stereo output ribbon (or calm animated unison preview wave when no audio is playing)
+	// Subtle live stereo oscilloscope trace along the center horizon
 	{
 		const auto& scope = m_controls->m_scope;
 		const std::size_t write = scope.writePosition();
 		constexpr int RibbonPoints = 140;
 		const bool liveSignal = m_smoothEnergy > 0.008f;
 
-		QPainterPath pathL, pathR;
-		const float amp = static_cast<float>(mainBand.height() * (liveSignal ? 0.36 : 0.14));
-		for (int i = 0; i < RibbonPoints; ++i)
+		if (liveSignal)
 		{
-			const float t = static_cast<float>(i) / (RibbonPoints - 1);
-			const float x = static_cast<float>(plot.left()) + t * static_cast<float>(plot.width());
-			float sL = 0.f;
-			float sR = 0.f;
-
-			if (liveSignal)
+			QPainterPath pathL, pathR;
+			const float amp = static_cast<float>(mainBand.height() * 0.36);
+			for (int i = 0; i < RibbonPoints; ++i)
 			{
+				const float t = static_cast<float>(i) / (RibbonPoints - 1);
+				const float x = static_cast<float>(plot.left()) + t * static_cast<float>(plot.width());
 				const std::size_t offset = static_cast<std::size_t>(t * 320.f);
 				const std::size_t idx = (write + ScopeBuffer::Size - 320 + offset) % ScopeBuffer::Size;
-				sL = std::clamp(scope.left(idx), -1.f, 1.f);
-				sR = std::clamp(scope.right(idx), -1.f, 1.f);
-			}
-			else
-			{
-				// Subtle breathing unison wave preview reflecting current voices, detune & width
-				const float env = std::sin(t * std::numbers::pi_v<float>);
-				const float phaseBase = t * 14.f + static_cast<float>(m_animTime) * (1.2f + rate * 0.6f);
-				const float detSpread = detune * 0.035f;
-				sL = env * (0.55f * std::sin(phaseBase - detSpread * t)
-					+ 0.45f * std::sin(phaseBase * (1.f + detSpread * 0.08f) + 0.7f));
-				sR = env * (0.55f * std::sin(phaseBase + detSpread * t + width * 1.4f)
-					+ 0.45f * std::sin(phaseBase * (1.f - detSpread * 0.08f) - 0.5f));
-			}
+				const float sL = std::clamp(scope.left(idx), -1.f, 1.f);
+				const float sR = std::clamp(scope.right(idx), -1.f, 1.f);
 
-			const QPointF pL(x, zeroY - sL * amp);
-			const QPointF pR(x, zeroY - sR * amp);
-			if (i == 0) { pathL.moveTo(pL); pathR.moveTo(pR); }
-			else { pathL.lineTo(pL); pathR.lineTo(pR); }
+				const QPointF pL(x, zeroY - sL * amp);
+				const QPointF pR(x, zeroY - sR * amp);
+				if (i == 0) { pathL.moveTo(pL); pathR.moveTo(pR); }
+				else { pathL.lineTo(pL); pathR.lineTo(pR); }
+			}
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(withAlpha(secondary, 0.30f), 1.1));
+			p.drawPath(pathR);
+			p.setPen(QPen(withAlpha(accent, 0.38f), 1.2));
+			p.drawPath(pathL);
 		}
-
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(withAlpha(secondary, liveSignal ? 0.28f : 0.14f), 1.2));
-		p.drawPath(pathR);
-		p.setPen(QPen(withAlpha(accent, liveSignal ? 0.34f : 0.18f), 1.3));
-		p.drawPath(pathL);
 	}
 
-	// Build voice visual state: use live audio-thread telemetry when audio has run,
-	// falling back to deterministic animated layout preview when idle
+	// Build voice positions: live audio-thread telemetry when audio runs, deterministic preview when idle
 	const auto layout = detune::computeVoiceLayout(voices, detune, blend, width, mode);
 	const bool useLive = m_controls->m_telemetryValid.load(std::memory_order_relaxed) && m_smoothEnergy > 0.004f;
 
-	// Normalize visual prominence so the brightest active voice always looks crisp
 	float maxGain = 0.01f;
 	for (int v = 0; v < voices; ++v)
 	{
@@ -480,11 +410,10 @@ void DetuneDisplay::paintEvent(QPaintEvent*)
 		maxGain = std::max(maxGain, g);
 	}
 
-	const QPointF emitter(centerX, mainBand.bottom() + 4.0);
 	const float scatterNorm = scatter / 25.f;
-	const float nodeScale = voices > 10 ? 0.82f : (voices > 6 ? 0.92f : 1.0f);
+	const float nodeScale = voices > 10 ? 0.84f : (voices > 6 ? 0.92f : 1.0f);
 
-	// Pass 1: Prism tether arcs + vertical voice beams
+	// Voice detune stems, scatter bars, and crisp LMMS vector voice nodes (matches DualFilter handles)
 	for (int v = 0; v < voices; ++v)
 	{
 		float cents = layout[v].detuneCents;
@@ -512,123 +441,80 @@ void DetuneDisplay::paintEvent(QPaintEvent*)
 		const float vx = xForPan(pan);
 		const float vy = yForCents(cents, stackSt);
 
-		// Voice color: LMMS emerald in center/left blending to cool cyan on the wings;
-		// harmonic stacked voices (+7 / +12 st) shine in luminous warning gold-lime
-		const QColor baseColor = (stackSt > 0.5f)
-			? blendColor(accent, warning, 0.78f)
+		const QColor voiceColor = (stackSt > 0.5f)
+			? warning
 			: blendColor(accent, secondary, std::abs(pan) * 0.85f);
 
-		// Cubic prism tether from bottom-center origin to the voice node
-		QPainterPath arc;
-		arc.moveTo(emitter);
-		arc.cubicTo(
-			QPointF(centerX, emitter.y() - (emitter.y() - vy) * 0.45),
-			QPointF(vx, vy + (emitter.y() - vy) * 0.25),
-			QPointF(vx, vy));
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(withAlpha(baseColor, 0.10f + 0.26f * weight), 1.1 + 0.5 * weight));
-		p.drawPath(arc);
-
-		// Vertical detune stem from 0c horizon (or stack shelf) to the voice orb
+		// Clean vertical stem from 0c centerline (or stack shelf centerline) to voice node
 		const float stemBaseY = (hasStack && stackSt > 0.5f)
-			? static_cast<float>(plot.top() + stackBandH * 0.46)
+			? static_cast<float>(plot.top() + stackBandH * 0.45)
 			: zeroY;
-		QLinearGradient stemGrad(vx, stemBaseY, vx, vy);
-		stemGrad.setColorAt(0.0, withAlpha(baseColor, 0.04f));
-		stemGrad.setColorAt(1.0, withAlpha(baseColor, 0.42f * weight));
-		p.setPen(QPen(QBrush(stemGrad), 1.6 + 1.2 * weight, Qt::SolidLine, Qt::RoundCap));
+		p.setPen(QPen(withAlpha(voiceColor, 0.25f + 0.55f * weight), 2.0, Qt::SolidLine, Qt::RoundCap));
 		p.drawLine(QPointF(vx, stemBaseY), QPointF(vx, vy));
 
-		// Scatter trail dashes (visualize per-voice timing spread)
-		const float trailLen = layout[v].scatterFrac * scatterNorm * 16.f;
+		// Horizontal timing-scatter indicator bar
+		const float trailLen = layout[v].scatterFrac * scatterNorm * 14.f;
 		if (trailLen > 1.2f && weight > 0.05f)
 		{
 			const float dir = pan >= 0.f ? -1.f : 1.f;
-			p.setPen(QPen(withAlpha(baseColor, 0.35f * weight), 1.4, Qt::SolidLine, Qt::RoundCap));
+			p.setPen(QPen(withAlpha(voiceColor, 0.45f * weight), 1.4, Qt::SolidLine, Qt::RoundCap));
 			p.drawLine(QPointF(vx + dir * 5.f, vy), QPointF(vx + dir * (5.f + trailLen), vy));
 		}
 
-		// Voice orb: outer luminous halo + crisp core
-		const float coreR = (2.6f + 2.6f * weight + 1.2f * m_smoothEnergy * weight) * nodeScale;
-		const float haloR = coreR * (2.6f + 0.8f * m_smoothEnergy);
-
-		QRadialGradient halo(QPointF(vx, vy), haloR);
-		halo.setColorAt(0.0, withAlpha(baseColor, 0.50f * weight + 0.10f));
-		halo.setColorAt(0.5, withAlpha(baseColor, 0.16f * weight));
-		halo.setColorAt(1.0, Qt::transparent);
-		p.setPen(Qt::NoPen);
-		p.setBrush(halo);
-		p.drawEllipse(QPointF(vx, vy), haloR, haloR);
-
-		p.setBrush(withAlpha(baseColor, 0.25f + 0.75f * weight));
-		p.setPen(QPen(withAlpha(Qt::white, 0.35f + 0.55f * weight), 1.0));
-		p.drawEllipse(QPointF(vx, vy), coreR, coreR);
+		// Crisp flat voice node with dark outline (identical style to DualFilterControlDialog handles)
+		const float r = (3.0f + 2.4f * weight + 0.6f * m_smoothEnergy * weight) * nodeScale;
+		p.setPen(QPen(QColor(10, 12, 14), 1.5));
+		p.setBrush(withAlpha(voiceColor, 0.35f + 0.65f * weight));
+		p.drawEllipse(QPointF(vx, vy), r, r);
 	}
 
-	// Small glowing prism anchor point at bottom center
-	p.setPen(Qt::NoPen);
-	p.setBrush(withAlpha(accent, 0.65f));
-	p.drawEllipse(emitter, 2.5, 2.5);
-
-	// Top header overlay inside the display: emblem + DETUNE character badge + live telemetry
-	drawDetuneEmblem(p, QPointF(area.left() + 18, area.top() + 14), 6.5f, accent, secondary);
-
-	QFont titleFont = adjustedToPixelSize(font(), SMALL_FONT_SIZE);
-	titleFont.setBold(true);
-	p.setFont(titleFont);
-	p.setPen(accent);
-	p.drawText(QPointF(area.left() + 30, area.top() + 17), QStringLiteral("DETUNE"));
-
-	p.setFont(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
-	p.setPen(text);
-	const QString voiceSummary = QStringLiteral("%1 %2  ·  ±%3c")
-		.arg(voices)
-		.arg(voices == 1 ? tr("VOICE") : tr("VOICES"))
-		.arg(detune, 0, 'f', 1);
-	p.drawText(QPointF(area.left() + 86, area.top() + 17), voiceSummary);
-
-	// Right-side telemetry pill(s)
-	static const char* const ModeNames[] = {"LINEAR", "SUPER", "EXP", "OCTAVE", "FIFTH"};
+	// Quiet top status line (matches DelayTapDisplay / FlangerResponseDisplay / DualFilter)
+	static const char* const ModeNames[] = {"linear", "super", "exp", "octave", "fifth"};
 	const int modeIdx = std::clamp(m_controls->m_modeModel.value(), 0, 4);
-	QString rightInfo = QStringLiteral("%1  ·  %2% WIDE")
+	const QString summary = tr("%1 %2  ·  ±%3 c  ·  %4  ·  %5% width")
+		.arg(voices)
+		.arg(voices == 1 ? tr("voice") : tr("voices"))
+		.arg(detune, 0, 'f', 1)
 		.arg(QLatin1String(ModeNames[modeIdx]))
 		.arg(qRound(m_controls->m_widthModel.value()));
-	if (keepBass) { rightInfo.prepend(tr("BASS SAFE  ·  ")); }
-	p.setPen(keepBass ? accent : dimText);
-	p.drawText(QPointF(area.right() - fm.horizontalAdvance(rightInfo) - 10, area.top() + 17), rightInfo);
-
-	// Stereo L / C / R labels sitting cleanly inside the bottom corners of the plot grid
-	p.setPen(withAlpha(dimText, 0.72f));
-	const float stereoLabelY = static_cast<float>(plot.bottom() - 3.0);
-	p.drawText(QPointF(xForPan(-1.f) + 4.f, stereoLabelY), QStringLiteral("L"));
-	p.drawText(QPointF(centerX + 4.f, stereoLabelY), QStringLiteral("C"));
-	p.drawText(QPointF(xForPan(1.f) - fm.horizontalAdvance("R") - 4.f, stereoLabelY), QStringLiteral("R"));
-
-	// Dedicated footer strip: live stereo phase correlation meter (left) + interaction hint (right)
-	const float footerY = static_cast<float>(area.bottom() - 6.0);
-	const QRectF corrBar(area.left() + 10, area.bottom() - 12.5, 74, 5);
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(255, 255, 255, 26));
-	p.drawRoundedRect(corrBar, 2.5, 2.5);
-	const float midCorrX = static_cast<float>(corrBar.center().x());
-	// Subtle 0-center tick on correlation bar
-	p.setPen(QPen(QColor(255, 255, 255, 65), 1));
-	p.drawLine(QPointF(midCorrX, corrBar.top() - 1), QPointF(midCorrX, corrBar.bottom() + 1));
-	const float corrFillX = midCorrX + m_correlation * static_cast<float>(corrBar.width() * 0.5);
-	const QColor corrColor = m_correlation >= 0.f ? accent : warning;
-	p.setPen(Qt::NoPen);
-	p.setBrush(withAlpha(corrColor, 0.9f));
-	p.drawRoundedRect(QRectF(std::min(midCorrX, corrFillX), corrBar.top(),
-		std::max(2.f, std::abs(corrFillX - midCorrX)), corrBar.height()), 2.5, 2.5);
 	p.setPen(dimText);
-	p.drawText(QPointF(corrBar.right() + 6, footerY), tr("PHASE"));
+	p.drawText(QRectF(plot.left(), area.top() + 3, plot.width() - 80, 14),
+		Qt::AlignLeft | Qt::AlignVCenter, summary);
 
-	// Subtle interactive hint on bottom-right (brighter when hovered or dragging)
+	if (keepBass)
 	{
-		const QString hint = tr("Drag: detune / width · Scroll: voices");
-		p.setPen(withAlpha(dimText, (m_hovered || m_dragging) ? 0.92f : 0.48f));
-		p.drawText(QPointF(area.right() - fm.horizontalAdvance(hint) - 10, footerY), hint);
+		QFont tagFont = smallFont;
+		tagFont.setBold(true);
+		p.setFont(tagFont);
+		p.setPen(accent);
+		p.drawText(QRectF(plot.right() - 80, area.top() + 3, 80, 14),
+			Qt::AlignRight | Qt::AlignVCenter, tr("BASS SAFE"));
+		p.setFont(smallFont);
 	}
+
+	// Row 1 under plot: L / C / R axis labels directly under the stereo grid lines
+	p.setPen(dimText);
+	const qreal axisY = plot.bottom() + 2.0;
+	p.drawText(QRectF(xForPan(-1.f) - 8, axisY, 16, 11), Qt::AlignCenter, QStringLiteral("L"));
+	p.drawText(QRectF(centerX - 8, axisY, 16, 11), Qt::AlignCenter, QStringLiteral("C"));
+	p.drawText(QRectF(xForPan(1.f) - 8, axisY, 16, 11), Qt::AlignCenter, QStringLiteral("R"));
+
+	// Row 2 footer: phase correlation indicator (left, ModernStereoScope style) + interaction hint (right)
+	const qreal footerTop = area.bottom() - 15.0;
+	const QRectF corrBar(area.left() + 8, footerTop + 4.0, 52, 4);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(255, 255, 255, 30));
+	p.drawRoundedRect(corrBar, 2, 2);
+	const double corrPos = corrBar.left() + corrBar.width() * (m_correlation + 1.f) * 0.5f;
+	p.setBrush(m_correlation < 0.f ? QColor(193, 32, 56) : accent);
+	p.drawEllipse(QPointF(corrPos, corrBar.center().y()), 3.0, 3.0);
+	p.setPen(dimText);
+	p.drawText(QRectF(corrBar.right() + 6, footerTop, 48, 12), Qt::AlignLeft | Qt::AlignVCenter, tr("PHASE"));
+
+	const QString hint = tr("Drag: detune / width · Scroll: voices");
+	p.setPen(withAlpha(dimText, (m_hovered || m_dragging) ? 0.90f : 0.45f));
+	p.drawText(QRectF(corrBar.right() + 56, footerTop, area.right() - corrBar.right() - 66, 12),
+		Qt::AlignRight | Qt::AlignVCenter, hint);
 }
 
 
