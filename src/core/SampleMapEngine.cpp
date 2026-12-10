@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -254,11 +255,12 @@ SampleFeatureVector SampleMapEngine::extractFeatures(const std::vector<SampleFra
 
 	// Allocate FFTW buffers and plan
 	std::vector<float> fftIn(kFftSize, 0.0f);
-	std::vector<fftwf_complex> fftOut(kNumBins);
+	std::vector<std::complex<float>> fftOut(kNumBins);
+	auto* fftOutPtr = reinterpret_cast<fftwf_complex*>(fftOut.data());
 	fftwf_plan plan = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(fftwPlannerMutex());
-		plan = fftwf_plan_dft_r2c_1d(kFftSize, fftIn.data(), fftOut.data(), FFTW_ESTIMATE);
+		plan = fftwf_plan_dft_r2c_1d(kFftSize, fftIn.data(), fftOutPtr, FFTW_ESTIMATE);
 	}
 
 	std::array<double, kNumBands> bandEnergy{};
@@ -289,7 +291,7 @@ SampleFeatureVector SampleMapEngine::extractFeatures(const std::vector<SampleFra
 			fftIn[i] = sample * window[i];
 		}
 
-		fftwf_execute_dft_r2c(plan, fftIn.data(), fftOut.data());
+		fftwf_execute_dft_r2c(plan, fftIn.data(), fftOutPtr);
 
 		double framePower = 0.0;
 		double logGeoSum = 0.0;
@@ -298,8 +300,8 @@ SampleFeatureVector SampleMapEngine::extractFeatures(const std::vector<SampleFra
 
 		for (int bin = 1; bin < kNumBins; ++bin)
 		{
-			const float re = fftOut[bin][0];
-			const float im = fftOut[bin][1];
+			const float re = fftOut[bin].real();
+			const float im = fftOut[bin].imag();
 			const float p = re * re + im * im;
 			const float m = std::sqrt(p);
 			power[bin] = p;
@@ -821,6 +823,120 @@ std::vector<int> SampleMapEngine::findNearbyPoints(
 	}
 
 	std::vector<int> result;
+	result.reserve(hits.size());
+	for (const auto& hit : hits) { result.push_back(hit.second); }
+	return result;
+}
+
+void SampleMapSpatialIndex::clear()
+{
+	m_cols = m_rows = 0;
+	m_cellStart.clear();
+	m_entries.clear();
+}
+
+int SampleMapSpatialIndex::cellCoord(float v, float origin) const
+{
+	// Clamp before the int cast so huge query radii (zoomed far out) can't overflow
+	const double c = std::floor((static_cast<double>(v) - origin) / m_cellSize);
+	return static_cast<int>(std::clamp(c, -1.0, 1048576.0));
+}
+
+void SampleMapSpatialIndex::build(const std::vector<SampleMapPoint>& points)
+{
+	clear();
+	const int n = static_cast<int>(points.size());
+	if (n == 0) { return; }
+
+	float minX = points[0].x, maxX = points[0].x;
+	float minY = points[0].y, maxY = points[0].y;
+	for (const auto& p : points)
+	{
+		minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+		minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+	}
+
+	// Aim for roughly 2 points per cell on average
+	const float extent = std::max({maxX - minX, maxY - minY, 1e-3f});
+	const int side = std::clamp(static_cast<int>(std::sqrt(n / 2.0)), 1, 512);
+	m_cellSize = extent / side;
+	m_minX = minX;
+	m_minY = minY;
+	m_cols = std::clamp(cellCoord(maxX, minX) + 1, 1, 1024);
+	m_rows = std::clamp(cellCoord(maxY, minY) + 1, 1, 1024);
+
+	const auto cellOf = [this](float x, float y) {
+		const int cx = std::clamp(cellCoord(x, m_minX), 0, m_cols - 1);
+		const int cy = std::clamp(cellCoord(y, m_minY), 0, m_rows - 1);
+		return cy * m_cols + cx;
+	};
+
+	// Counting sort into CSR buckets
+	m_cellStart.assign(static_cast<std::size_t>(m_cols) * m_rows + 1, 0);
+	for (const auto& p : points) { ++m_cellStart[cellOf(p.x, p.y) + 1]; }
+	for (std::size_t c = 1; c < m_cellStart.size(); ++c) { m_cellStart[c] += m_cellStart[c - 1]; }
+
+	m_entries.resize(n);
+	std::vector<int> fill(m_cellStart.begin(), m_cellStart.end() - 1);
+	for (int i = 0; i < n; ++i)
+	{
+		m_entries[fill[cellOf(points[i].x, points[i].y)]++] = {points[i].x, points[i].y, i};
+	}
+}
+
+std::vector<int> SampleMapSpatialIndex::query(
+	float mapX,
+	float mapY,
+	float maxRadius,
+	int maxCount,
+	const std::vector<char>* acceptMask) const
+{
+	std::vector<int> result;
+	if (m_entries.empty() || !(maxRadius >= 0.0f)) { return result; }
+
+	const float maxR2 = maxRadius * maxRadius;
+	const int cx0 = std::max(0, cellCoord(mapX - maxRadius, m_minX));
+	const int cx1 = std::min(m_cols - 1, cellCoord(mapX + maxRadius, m_minX));
+	const int cy0 = std::max(0, cellCoord(mapY - maxRadius, m_minY));
+	const int cy1 = std::min(m_rows - 1, cellCoord(mapY + maxRadius, m_minY));
+	if (cx0 > cx1 || cy0 > cy1) { return result; }
+
+	std::vector<std::pair<float, int>> hits;
+	for (int cy = cy0; cy <= cy1; ++cy)
+	{
+		for (int cx = cx0; cx <= cx1; ++cx)
+		{
+			const int cell = cy * m_cols + cx;
+			for (int e = m_cellStart[cell]; e < m_cellStart[cell + 1]; ++e)
+			{
+				const Entry& entry = m_entries[e];
+				const float dx = entry.x - mapX;
+				const float dy = entry.y - mapY;
+				const float d2 = dx * dx + dy * dy;
+				if (d2 > maxR2) { continue; }
+				if (acceptMask && (entry.index >= static_cast<int>(acceptMask->size()) || !(*acceptMask)[entry.index]))
+				{
+					continue;
+				}
+				hits.emplace_back(d2, entry.index);
+			}
+		}
+	}
+
+	const auto cmp = [](const auto& a, const auto& b) {
+		if (a.first != b.first) { return a.first < b.first; }
+		return a.second < b.second;
+	};
+	if (maxCount > 0 && static_cast<int>(hits.size()) > maxCount)
+	{
+		std::partial_sort(hits.begin(), hits.begin() + maxCount, hits.end(), cmp);
+		hits.resize(maxCount);
+	}
+	else
+	{
+		std::sort(hits.begin(), hits.end(), cmp);
+	}
+
 	result.reserve(hits.size());
 	for (const auto& hit : hits) { result.push_back(hit.second); }
 	return result;

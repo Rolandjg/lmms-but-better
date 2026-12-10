@@ -73,6 +73,42 @@ struct SampleFeatureCacheEntry
 	SampleFeatureVector features{};
 };
 
+//! Uniform-grid spatial index over 2D map coordinates for fast radius queries
+//! (hover hit-testing). Results match SampleMapEngine::findNearbyPoints ordering.
+class LMMS_EXPORT SampleMapSpatialIndex
+{
+public:
+	void build(const std::vector<SampleMapPoint>& points);
+	void clear();
+
+	//! Indices of points within maxRadius of (mapX, mapY) that pass the optional accept mask
+	//! (mask[i] != 0), sorted by ascending distance then index, truncated to maxCount (if > 0).
+	std::vector<int> query(
+		float mapX,
+		float mapY,
+		float maxRadius,
+		int maxCount = 24,
+		const std::vector<char>* acceptMask = nullptr) const;
+
+private:
+	struct Entry
+	{
+		float x;
+		float y;
+		int index;
+	};
+
+	int cellCoord(float v, float origin) const;
+
+	float m_minX = 0.0f;
+	float m_minY = 0.0f;
+	float m_cellSize = 1.0f;
+	int m_cols = 0;
+	int m_rows = 0;
+	std::vector<int> m_cellStart; // size m_cols * m_rows + 1 (CSR layout)
+	std::vector<Entry> m_entries;
+};
+
 class LMMS_EXPORT SampleMapEngine
 {
 public:

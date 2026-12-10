@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -207,6 +208,45 @@ private slots:
 		QCOMPARE(nearby[0], 1);
 		QCOMPARE(nearby[1], 2);
 		QCOMPARE(nearby[2], 0);
+	}
+
+	void testSpatialIndexMatchesBruteForce()
+	{
+		std::mt19937 rng(1234);
+		std::uniform_real_distribution<float> coord(-1.0f, 1.0f);
+		std::vector<SampleMapPoint> points(3000);
+		for (auto& p : points) { p.x = coord(rng); p.y = coord(rng); }
+		// A dense duplicate cluster, like overlapping one-shots
+		for (int i = 0; i < 40; ++i) { points[i].x = 0.3f; points[i].y = -0.2f + (i % 3) * 1e-5f; }
+
+		SampleMapSpatialIndex index;
+		index.build(points);
+
+		std::vector<char> mask(points.size());
+		for (std::size_t i = 0; i < mask.size(); ++i) { mask[i] = (i % 3) != 0; }
+
+		for (int q = 0; q < 300; ++q)
+		{
+			const float x = coord(rng) * 1.2f;
+			const float y = coord(rng) * 1.2f;
+			const float r = (q % 4 == 0) ? 0.6f : 0.02f + 0.001f * (q % 50);
+			QCOMPARE(index.query(x, y, r, 32), SampleMapEngine::findNearbyPoints(points, x, y, r, 32));
+			QCOMPARE(index.query(x, y, r, 0), SampleMapEngine::findNearbyPoints(points, x, y, r, 0));
+
+			auto expected = SampleMapEngine::findNearbyPoints(points, x, y, r, 0);
+			expected.erase(std::remove_if(expected.begin(), expected.end(), [&](int i) { return !mask[i]; }),
+				expected.end());
+			if (expected.size() > 32) { expected.resize(32); }
+			QCOMPARE(index.query(x, y, r, 32, &mask), expected);
+		}
+
+		// Cluster query returns the stacked dots, and huge radii don't overflow
+		QCOMPARE(index.query(0.3f, -0.2f, 0.001f, 0).size(), std::size_t{40});
+		QCOMPARE(index.query(0.0f, 0.0f, 1e30f, 0).size(), points.size());
+
+		SampleMapSpatialIndex empty;
+		empty.build({});
+		QVERIFY(empty.query(0.0f, 0.0f, 1.0f).empty());
 	}
 
 	void testCacheAndLabelsPersistence()

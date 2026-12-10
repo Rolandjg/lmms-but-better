@@ -229,9 +229,11 @@ std::size_t DrumSynth::GetPrivateProfileString(const char* sec,
 				if (b)
 				{
 					// Trim trailing whitespace
-					k = &b[std::strlen(b)];
-					while (k >= b && (*k == ' ' || *k == '\t')) { --k; }
-					k[1] = '\0'; // k == b - 1 when string is empty or all whitespace
+					// Start at the last character, not the terminator: writing at end + 1
+					// would overflow `line` when the line fills the whole buffer
+					std::size_t end = std::strlen(b);
+					while (end > 0 && (b[end - 1] == ' ' || b[end - 1] == '\t')) { --end; }
+					b[end] = '\0';
 					std::strncpy(buffer, b, maxlen);
 				}
 				break;

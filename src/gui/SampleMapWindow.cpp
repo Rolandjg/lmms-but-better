@@ -34,6 +34,7 @@
 #include "Sample.h"
 #include "SampleBuffer.h"
 #include "SampleClip.h"
+#include "SampleDecoder.h"
 #include "SamplePlayHandle.h"
 #include "SampleTrack.h"
 #include "Song.h"
@@ -53,6 +54,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QMenu>
 #include <QMetaObject>
@@ -61,6 +63,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QVariantAnimation>
@@ -69,6 +72,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <list>
+#include <mutex>
+#include <unordered_map>
 
 namespace lmms::gui
 {
@@ -133,7 +142,175 @@ protected:
 	}
 };
 
+QIcon colorSwatchIcon(const QColor& color)
+{
+	// Swatches are requested for every history update; reuse them per color
+	static QHash<QRgb, QIcon> cache;
+	auto it = cache.constFind(color.rgba());
+	if (it != cache.constEnd()) { return *it; }
+	if (cache.size() > 512) { cache.clear(); }
+	return *cache.insert(color.rgba(), QIcon(makeColorSwatchIcon(color)));
+}
+
 } // namespace
+
+// ============================================================================
+// SamplePreviewLoader - decodes audition samples on a worker thread, keeps an
+// LRU cache of decoded buffers, and prefetches the samples around the cursor
+// so clicking / scroll-cycling through a cluster plays without a GUI stall.
+// ============================================================================
+
+class SamplePreviewLoader
+{
+public:
+	//! Called on the worker thread after every decode attempt (buffer is null on failure).
+	using LoadedCallback = std::function<void(const QString&, std::shared_ptr<const SampleBuffer>)>;
+
+	static constexpr std::size_t MaxCacheBytes = 256u * 1024u * 1024u;
+	static constexpr std::size_t MaxCacheEntries = 96;
+	static constexpr qint64 MaxPrefetchFileBytes = 24 * 1024 * 1024;
+
+	explicit SamplePreviewLoader(LoadedCallback onLoaded)
+		: m_onLoaded(std::move(onLoaded))
+		, m_worker([this] { run(); })
+	{
+	}
+
+	~SamplePreviewLoader()
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_stop = true;
+		}
+		m_cv.notify_all();
+		m_worker.join();
+	}
+
+	//! Cached buffer for path (marks it recently used), or null.
+	std::shared_ptr<const SampleBuffer> cached(const QString& path)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		auto it = m_cache.find(path);
+		if (it == m_cache.end()) { return nullptr; }
+		m_lru.splice(m_lru.begin(), m_lru, it->second.lruPos);
+		return it->second.buffer;
+	}
+
+	//! Decode path as soon as possible (ahead of any prefetch work).
+	void request(const QString& path)
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_urgent.clear(); // only the latest audition matters
+			m_urgent.push_back(path);
+		}
+		m_cv.notify_one();
+	}
+
+	//! Replace the prefetch queue (stale cursor positions are dropped).
+	void prefetch(const QStringList& paths)
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_prefetch.clear();
+			for (const QString& path : paths)
+			{
+				if (m_cache.find(path) == m_cache.end() && !m_failed.contains(path)) { m_prefetch.push_back(path); }
+			}
+		}
+		m_cv.notify_one();
+	}
+
+private:
+	struct CacheEntry
+	{
+		std::shared_ptr<const SampleBuffer> buffer;
+		std::size_t bytes;
+		std::list<QString>::iterator lruPos;
+	};
+
+	struct QStringHash
+	{
+		std::size_t operator()(const QString& s) const { return qHash(s); }
+	};
+
+	void run()
+	{
+		for (;;)
+		{
+			QString path;
+			bool urgent = false;
+			{
+				std::unique_lock<std::mutex> lock(m_mutex);
+				m_cv.wait(lock, [this] { return m_stop || !m_urgent.empty() || !m_prefetch.empty(); });
+				if (m_stop) { return; }
+				urgent = !m_urgent.empty();
+				auto& queue = urgent ? m_urgent : m_prefetch;
+				path = queue.front();
+				queue.pop_front();
+
+				const auto cachedIt = m_cache.find(path);
+				if (cachedIt != m_cache.end())
+				{
+					// Finished by an earlier prefetch: report it so the pending audition starts
+					if (urgent)
+					{
+						auto buffer = cachedIt->second.buffer;
+						lock.unlock();
+						m_onLoaded(path, std::move(buffer));
+					}
+					continue;
+				}
+				if (!urgent && m_failed.contains(path)) { continue; }
+			}
+
+			// Long loops are only decoded when actually auditioned
+			if (!urgent && QFileInfo(path).size() > MaxPrefetchFileBytes) { continue; }
+
+			std::shared_ptr<const SampleBuffer> buffer;
+			if (auto result = SampleDecoder::decode(path))
+			{
+				buffer = std::make_shared<SampleBuffer>(std::move(result->data), result->sampleRate, path);
+			}
+
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				if (buffer) { insertLocked(path, buffer); }
+				else { m_failed.insert(path); }
+			}
+			if (urgent) { m_onLoaded(path, buffer); }
+		}
+	}
+
+	void insertLocked(const QString& path, const std::shared_ptr<const SampleBuffer>& buffer)
+	{
+		const std::size_t bytes = buffer->size() * sizeof(SampleFrame);
+		m_lru.push_front(path);
+		m_cache[path] = CacheEntry{buffer, bytes, m_lru.begin()};
+		m_cacheBytes += bytes;
+
+		// Evict least recently used, but always keep the newest entry
+		while (m_lru.size() > 1 && (m_cacheBytes > MaxCacheBytes || m_lru.size() > MaxCacheEntries))
+		{
+			auto it = m_cache.find(m_lru.back());
+			m_cacheBytes -= it->second.bytes;
+			m_cache.erase(it);
+			m_lru.pop_back();
+		}
+	}
+
+	LoadedCallback m_onLoaded;
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	bool m_stop = false;
+	std::deque<QString> m_urgent;
+	std::deque<QString> m_prefetch;
+	std::list<QString> m_lru; // most recently used first
+	std::unordered_map<QString, CacheEntry, QStringHash> m_cache;
+	std::size_t m_cacheBytes = 0;
+	QSet<QString> m_failed;
+	std::thread m_worker; // last: starts after every other member is constructed
+};
 
 // ============================================================================
 // SampleMapCanvas
@@ -217,6 +394,9 @@ void SampleMapCanvas::setData(
 	{
 		m_pathIndex.insert(m_points[i].filePath, i);
 	}
+	m_spatialIndex.build(m_points);
+	rebuildFilterMask();
+	m_groupCentroidsValid = false;
 	if (m_flyAnim) { m_flyAnim->stop(); }
 	if (m_pulseAnim) { m_pulseAnim->stop(); }
 	m_pulseIndex = -1;
@@ -232,6 +412,7 @@ void SampleMapCanvas::setData(
 void SampleMapCanvas::updateGroupsAndColors(const std::vector<SampleMapGroup>& groups)
 {
 	m_groups = groups;
+	m_groupCentroidsValid = false;
 	recomputeColors();
 	update();
 }
@@ -240,14 +421,39 @@ void SampleMapCanvas::setPointGroup(int pointIndex, int groupId)
 {
 	if (pointIndex < 0 || pointIndex >= static_cast<int>(m_points.size())) { return; }
 	m_points[pointIndex].groupId = groupId;
+	m_groupCentroidsValid = false;
 	recomputeColors();
 	update();
 }
 
 void SampleMapCanvas::setFilterText(const QString& filter)
 {
-	m_filterText = filter.trimmed();
+	const QString trimmed = filter.trimmed();
+	if (trimmed == m_filterText) { return; }
+	m_filterText = trimmed;
+	rebuildFilterMask();
+	// The hovered cluster may now contain filtered-out dots
+	if (m_hoveredIndex >= 0 && !matchesFilter(m_hoveredIndex))
+	{
+		m_hoveredIndex = -1;
+		m_nearbyIndices.clear();
+		m_nearbyCycleIndex = 0;
+		emit hoveredPointChanged(-1);
+	}
 	update();
+}
+
+void SampleMapCanvas::rebuildFilterMask()
+{
+	invalidateDotLayer();
+	m_filterMask.clear();
+	if (m_filterText.isEmpty()) { return; }
+	m_filterMask.resize(m_points.size());
+	for (std::size_t i = 0; i < m_points.size(); ++i)
+	{
+		m_filterMask[i] = m_points[i].displayName.contains(m_filterText, Qt::CaseInsensitive)
+			|| m_points[i].filePath.contains(m_filterText, Qt::CaseInsensitive);
+	}
 }
 
 float SampleMapCanvas::baseScale() const
@@ -280,14 +486,14 @@ void SampleMapCanvas::recomputeColors()
 {
 	m_pointColors = SampleMapEngine::computePointColors(
 		m_points, m_groups, toMapColor(m_defaultDotColor));
+	invalidateDotLayer();
 }
 
 bool SampleMapCanvas::matchesFilter(int pointIndex) const
 {
-	if (m_filterText.isEmpty()) { return true; }
-	if (pointIndex < 0 || pointIndex >= static_cast<int>(m_points.size())) { return false; }
-	return m_points[pointIndex].displayName.contains(m_filterText, Qt::CaseInsensitive)
-		|| m_points[pointIndex].filePath.contains(m_filterText, Qt::CaseInsensitive);
+	if (m_filterMask.empty()) { return true; }
+	if (pointIndex < 0 || pointIndex >= static_cast<int>(m_filterMask.size())) { return false; }
+	return m_filterMask[pointIndex] != 0;
 }
 
 void SampleMapCanvas::zoomAt(float factor, const QPointF& anchorScreenPos)
@@ -335,22 +541,17 @@ void SampleMapCanvas::updateHoverAt(const QPointF& screenPos, bool preserveCycle
 
 	const QPointF mapPos = screenToMap(screenPos);
 	const float mapRadius = kHoverRadiusPx / std::max(1e-4f, baseScale());
-	auto candidates = SampleMapEngine::findNearbyPoints(
-		m_points,
+	// Filtered-out points are excluded inside the query so they can't use up candidate slots
+	auto candidates = m_spatialIndex.query(
 		static_cast<float>(mapPos.x()),
 		static_cast<float>(mapPos.y()),
 		mapRadius,
-		32);
-
-	// Exclude filtered-out points when a filter is active
-	if (!m_filterText.isEmpty())
-	{
-		candidates.erase(
-			std::remove_if(candidates.begin(), candidates.end(), [this](int idx) { return !matchesFilter(idx); }),
-			candidates.end());
-	}
+		32,
+		m_filterMask.empty() ? nullptr : &m_filterMask);
 
 	const int prevHovered = m_hoveredIndex;
+	const int prevCycle = m_nearbyCycleIndex;
+	const std::vector<int> prevNearby = m_nearbyIndices;
 
 	if (candidates.empty())
 	{
@@ -380,12 +581,29 @@ void SampleMapCanvas::updateHoverAt(const QPointF& screenPos, bool preserveCycle
 	{
 		emit hoveredPointChanged(m_hoveredIndex);
 	}
-	update();
+	// Moving the mouse over empty space or within the same dot changes nothing visible
+	if (m_hoveredIndex != prevHovered || m_nearbyCycleIndex != prevCycle || m_nearbyIndices != prevNearby)
+	{
+		update();
+	}
 }
 
-void SampleMapCanvas::paintEvent(QPaintEvent* /*event*/)
+float SampleMapCanvas::dotRadius() const
 {
-	QPainter p(this);
+	return std::clamp(3.6f + std::log2(std::max(1.0f, m_zoom)) * 1.15f, 3.2f, 7.5f);
+}
+
+void SampleMapCanvas::renderDotLayer(float dotRadius)
+{
+	const qreal dpr = devicePixelRatioF();
+	const QSize pxSize = size() * dpr;
+	if (m_dotLayer.size() != pxSize || m_dotLayer.devicePixelRatio() != dpr)
+	{
+		m_dotLayer = QPixmap(pxSize);
+		m_dotLayer.setDevicePixelRatio(dpr);
+	}
+
+	QPainter p(&m_dotLayer);
 	p.setRenderHint(QPainter::Antialiasing, true);
 
 	// 1. Deep theme background
@@ -416,33 +634,27 @@ void SampleMapCanvas::paintEvent(QPaintEvent* /*event*/)
 		}
 	}
 
-	if (m_points.empty())
-	{
-		p.setPen(m_dimTextColor);
-		p.drawText(rect(), Qt::AlignCenter, tr("No audio samples loaded."));
-		return;
-	}
-
-	// 3. Draw all sample dots
-	const float dotRadius = std::clamp(3.6f + std::log2(std::max(1.0f, m_zoom)) * 1.15f, 3.2f, 7.5f);
+	// 3. All sample dots (hovered/selected dots are drawn larger on top by paintEvent)
+	const float scale = baseScale();
+	const float cx = 0.5f * static_cast<float>(width());
+	const float cy = 0.5f * static_cast<float>(height());
+	const float maxX = width() + 16.0f;
+	const float maxY = height() + 16.0f;
+	const QPen anchorPen(QColor(255, 255, 255, 210), 1.4);
+	const QPen dotPen(QColor(10, 11, 13, 140), 0.8);
 	const int n = static_cast<int>(m_points.size());
+	const int numColors = static_cast<int>(m_pointColors.size());
 
 	for (int i = 0; i < n; ++i)
 	{
-		if (i == m_hoveredIndex || i == m_selectedIndex) { continue; }
+		const float sx = cx + (m_points[i].x - m_panX) * scale;
+		const float sy = cy + (m_points[i].y - m_panY) * scale;
+		if (sx < -16.0f || sx > maxX || sy < -16.0f || sy > maxY) { continue; }
+		const QPointF sp(sx, sy);
 
-		const QPointF sp = mapToScreen(m_points[i].x, m_points[i].y);
-		if (sp.x() < -16.0 || sp.x() > width() + 16.0 || sp.y() < -16.0 || sp.y() > height() + 16.0)
-		{
-			continue;
-		}
+		QColor fill = (i < numColors) ? toQColor(m_pointColors[i]) : m_defaultDotColor;
 
-		const bool matched = matchesFilter(i);
-		QColor fill = (i < static_cast<int>(m_pointColors.size()))
-			? toQColor(m_pointColors[i])
-			: m_defaultDotColor;
-
-		if (!matched)
+		if (!matchesFilter(i))
 		{
 			fill.setAlpha(38);
 			p.setPen(Qt::NoPen);
@@ -453,19 +665,70 @@ void SampleMapCanvas::paintEvent(QPaintEvent* /*event*/)
 
 		const bool isAnchor = m_points[i].groupId >= 0;
 		fill.setAlpha(isAnchor ? 245 : 205);
-		if (isAnchor)
-		{
-			p.setPen(QPen(QColor(255, 255, 255, 210), 1.4));
-			p.setBrush(fill);
-			p.drawEllipse(sp, dotRadius + 1.3f, dotRadius + 1.3f);
-		}
-		else
-		{
-			p.setPen(QPen(QColor(10, 11, 13, 140), 0.8));
-			p.setBrush(fill);
-			p.drawEllipse(sp, dotRadius, dotRadius);
-		}
+		p.setPen(isAnchor ? anchorPen : dotPen);
+		p.setBrush(fill);
+		const float r = isAnchor ? dotRadius + 1.3f : dotRadius;
+		p.drawEllipse(sp, r, r);
 	}
+
+	m_layerZoom = m_zoom;
+	m_layerPanX = m_panX;
+	m_layerPanY = m_panY;
+	m_dotLayerValid = true;
+}
+
+void SampleMapCanvas::recomputeGroupCentroids()
+{
+	m_groupCentroids.clear();
+	QHash<int, int> groupIndex;
+	for (int gi = 0; gi < static_cast<int>(m_groups.size()); ++gi) { groupIndex.insert(m_groups[gi].id, gi); }
+
+	std::vector<double> sumX(m_groups.size(), 0.0), sumY(m_groups.size(), 0.0);
+	std::vector<int> count(m_groups.size(), 0);
+	for (const auto& pt : m_points)
+	{
+		if (pt.groupId < 0) { continue; }
+		const auto it = groupIndex.constFind(pt.groupId);
+		if (it == groupIndex.constEnd()) { continue; }
+		sumX[*it] += pt.x;
+		sumY[*it] += pt.y;
+		++count[*it];
+	}
+	for (int gi = 0; gi < static_cast<int>(m_groups.size()); ++gi)
+	{
+		if (count[gi] == 0) { continue; }
+		m_groupCentroids.push_back({gi,
+			static_cast<float>(sumX[gi] / count[gi]),
+			static_cast<float>(sumY[gi] / count[gi])});
+	}
+	m_groupCentroidsValid = true;
+}
+
+void SampleMapCanvas::paintEvent(QPaintEvent* /*event*/)
+{
+	QPainter p(this);
+
+	if (m_points.empty())
+	{
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.fillRect(rect(), m_backgroundColor);
+		p.setPen(m_dimTextColor);
+		p.drawText(rect(), Qt::AlignCenter, tr("No audio samples loaded."));
+		return;
+	}
+
+	const float dotRadius = this->dotRadius();
+	const int n = static_cast<int>(m_points.size());
+
+	// 1-3. Background, grid and dots come from a cached layer that is only re-rendered when the
+	// view, data, colors or filter change -- hovering and cycling through a cluster just blits it.
+	if (!m_dotLayerValid || m_layerZoom != m_zoom || m_layerPanX != m_panX || m_layerPanY != m_panY
+		|| m_dotLayer.size() != size() * devicePixelRatioF())
+	{
+		renderDotLayer(dotRadius);
+	}
+	p.drawPixmap(0, 0, m_dotLayer);
+	p.setRenderHint(QPainter::Antialiasing, true);
 
 	// 4. Draw subtle halo on nearby cluster dots when hovering a cluster
 	if (m_nearbyIndices.size() > 1)
@@ -533,24 +796,11 @@ void SampleMapCanvas::paintEvent(QPaintEvent* /*event*/)
 		p.setFont(labelFont);
 		const QFontMetrics fm(labelFont);
 
-		for (const auto& group : m_groups)
+		if (!m_groupCentroidsValid) { recomputeGroupCentroids(); }
+		for (const auto& centroid : m_groupCentroids)
 		{
-			double sumX = 0.0, sumY = 0.0;
-			int count = 0;
-			for (const auto& pt : m_points)
-			{
-				if (pt.groupId == group.id)
-				{
-					sumX += pt.x;
-					sumY += pt.y;
-					++count;
-				}
-			}
-			if (count == 0) { continue; }
-
-			const QPointF sp = mapToScreen(
-				static_cast<float>(sumX / count),
-				static_cast<float>(sumY / count));
+			const auto& group = m_groups[centroid.groupIndex];
+			const QPointF sp = mapToScreen(centroid.x, centroid.y);
 
 			const int textW = fm.horizontalAdvance(group.name);
 			const int textH = fm.height();
@@ -859,6 +1109,14 @@ SampleMapWindow::SampleMapWindow(
 	setWindowIcon(embed::getIconPixmap("analysis"));
 	resize(780, 560);
 
+	m_previewLoader = std::make_unique<SamplePreviewLoader>(
+		[this](const QString& path, std::shared_ptr<const SampleBuffer> buffer) {
+			// Queued onto the GUI thread; dropped automatically if the window is gone
+			QMetaObject::invokeMethod(this, [this, path, buffer = std::move(buffer)]() mutable {
+				onPreviewLoaded(path, std::move(buffer));
+			}, Qt::QueuedConnection);
+		});
+
 	// Load persisted user groups & sample anchor labels
 	SampleMapEngine::loadLabels(SampleMapEngine::defaultLabelsPath(), m_groups, m_fileGroupMap);
 	for (const auto& g : m_groups)
@@ -1001,7 +1259,10 @@ SampleMapWindow::SampleMapWindow(
 	connect(m_historyList, &QListWidget::customContextMenuRequested, this, &SampleMapWindow::onHistoryContextMenu);
 
 	connect(m_canvas, &SampleMapCanvas::sampleAuditionRequested, this, &SampleMapWindow::onSampleAuditionRequested);
-	connect(m_canvas, &SampleMapCanvas::stopAuditionRequested, this, &SampleMapWindow::stopPreview);
+	connect(m_canvas, &SampleMapCanvas::stopAuditionRequested, this, [this] {
+		m_pendingAuditionPath.clear(); // also cancel a sample that is still loading
+		stopPreview();
+	});
 	connect(m_canvas, &SampleMapCanvas::hoveredPointChanged, this, &SampleMapWindow::onHoveredPointChanged);
 	connect(m_canvas, &SampleMapCanvas::selectedPointChanged, this, &SampleMapWindow::onSelectedPointChanged);
 	connect(m_canvas, &SampleMapCanvas::contextMenuRequested, this, &SampleMapWindow::onCanvasContextMenu);
@@ -1017,6 +1278,7 @@ SampleMapWindow::SampleMapWindow(
 SampleMapWindow::~SampleMapWindow()
 {
 	cancelIndexing();
+	m_previewLoader.reset();
 	stopPreview();
 }
 
@@ -1476,22 +1738,75 @@ void SampleMapWindow::onSampleAuditionRequested(int pointIndex)
 	if (m_recordHistory) { recordHistory(pointIndex); }
 	if (!Engine::audioEngine()) { return; }
 
+	const QString& path = pts[pointIndex].filePath;
+	if (auto buffer = m_previewLoader->cached(path))
+	{
+		m_pendingAuditionPath.clear();
+		startPreview(std::move(buffer));
+		return;
+	}
+
+	// Not decoded yet: silence the previous sample right away and play this one once it's loaded
+	stopPreview();
+	m_pendingAuditionPath = path;
+	m_previewLoader->request(path);
+}
+
+void SampleMapWindow::onPreviewLoaded(const QString& path, std::shared_ptr<const SampleBuffer> buffer)
+{
+	if (path != m_pendingAuditionPath) { return; } // superseded by a newer audition (or stopped)
+	m_pendingAuditionPath.clear();
+
+	if (!buffer)
+	{
+		QMessageBox::warning(this, tr("Failed to load sample"),
+			tr("The sample may be corrupted or unsupported."));
+		return;
+	}
+	startPreview(std::move(buffer));
+}
+
+void SampleMapWindow::startPreview(std::shared_ptr<const SampleBuffer> buffer)
+{
+	if (!Engine::audioEngine() || !buffer) { return; }
+
 	QMutexLocker locker(&m_pphMutex);
 	stopPreview();
 
-	if (auto buffer = SampleBuffer::fromFile(pts[pointIndex].filePath))
+	auto* s = new SamplePlayHandle(new lmms::Sample{std::move(buffer)});
+	s->setDoneMayReturnTrue(false);
+	if (Engine::audioEngine()->addPlayHandle(s))
 	{
-		auto* s = new SamplePlayHandle(new lmms::Sample{std::move(buffer)});
-		s->setDoneMayReturnTrue(false);
-		if (Engine::audioEngine()->addPlayHandle(s))
+		m_previewPlayHandle = s;
+	}
+	else
+	{
+		delete s;
+	}
+}
+
+void SampleMapWindow::prefetchAround(int pointIndex)
+{
+	if (!Engine::audioEngine() || !m_previewLoader) { return; }
+	const auto& pts = m_canvas->points();
+	if (pointIndex < 0 || pointIndex >= static_cast<int>(pts.size())) { return; }
+
+	// The hovered dot first, then the cluster in scroll-cycle order from the current position
+	QStringList paths{pts[pointIndex].filePath};
+	const auto& nearby = m_canvas->nearbyIndices();
+	const int count = static_cast<int>(nearby.size());
+	const int start = m_canvas->nearbyCycleIndex();
+	for (int k = 1; k < count && paths.size() < 8; ++k)
+	{
+		for (int idx : {nearby[(start + k) % count], nearby[(start - k + count) % count]})
 		{
-			m_previewPlayHandle = s;
-		}
-		else
-		{
-			delete s;
+			if (idx >= 0 && idx < static_cast<int>(pts.size()) && !paths.contains(pts[idx].filePath))
+			{
+				paths.append(pts[idx].filePath);
+			}
 		}
 	}
+	m_previewLoader->prefetch(paths);
 }
 
 void SampleMapWindow::recordHistory(int pointIndex)
@@ -1500,13 +1815,69 @@ void SampleMapWindow::recordHistory(int pointIndex)
 	if (pointIndex < 0 || pointIndex >= static_cast<int>(pts.size())) { return; }
 
 	const QString& path = pts[pointIndex].filePath;
-	m_history.removeAll(path);
+	if (!m_history.isEmpty() && m_history.first() == path) { return; }
+
+	const int oldSize = m_history.size();
+	const int existing = m_history.indexOf(path);
+	if (existing >= 0) { m_history.removeAt(existing); }
 	m_history.prepend(path);
 	while (m_history.size() > MaxHistory)
 	{
 		m_history.removeLast();
 	}
-	rebuildHistoryList();
+
+	// Update the list in place rather than rebuilding up to MaxHistory items on every audition
+	if (!m_historyList) { return; }
+	if (m_historyList->count() != oldSize)
+	{
+		rebuildHistoryList(); // out of sync; shouldn't happen
+		return;
+	}
+
+	const int scroll = m_historyList->verticalScrollBar()->value();
+	QListWidgetItem* current = m_historyList->currentItem();
+	QListWidgetItem* item = nullptr;
+	if (existing >= 0)
+	{
+		item = m_historyList->takeItem(existing);
+	}
+	else
+	{
+		item = new QListWidgetItem();
+		fillHistoryItem(item, path);
+	}
+	m_historyList->insertItem(0, item);
+	while (m_historyList->count() > MaxHistory)
+	{
+		QListWidgetItem* last = m_historyList->takeItem(m_historyList->count() - 1);
+		if (last == current) { current = nullptr; }
+		delete last;
+	}
+	if (current && m_historyList->currentItem() != current) { m_historyList->setCurrentItem(current); }
+	m_historyList->verticalScrollBar()->setValue(scroll);
+	m_historyCaption->setText(tr("Recently heard (%1)").arg(m_history.size()));
+}
+
+void SampleMapWindow::fillHistoryItem(QListWidgetItem* item, const QString& path)
+{
+	const int idx = m_canvas->indexOfPath(path);
+	item->setData(Qt::UserRole, path);
+	item->setToolTip(path);
+	if (idx >= 0)
+	{
+		const auto& colors = m_canvas->pointColors();
+		item->setText(m_canvas->points()[idx].displayName);
+		const QColor c = idx < static_cast<int>(colors.size())
+			? toQColor(colors[idx])
+			: m_canvas->defaultDotColor();
+		item->setIcon(colorSwatchIcon(c));
+	}
+	else
+	{
+		// Sample is no longer on the map (e.g. re-indexed with a different set)
+		item->setText(QFileInfo(path).completeBaseName());
+		item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+	}
 }
 
 void SampleMapWindow::rebuildHistoryList()
@@ -1519,28 +1890,10 @@ void SampleMapWindow::rebuildHistoryList()
 		: QString();
 
 	m_historyList->clear();
-	const auto& pts = m_canvas->points();
-	const auto& colors = m_canvas->pointColors();
 	for (const QString& path : m_history)
 	{
-		const int idx = m_canvas->indexOfPath(path);
 		auto* item = new QListWidgetItem(m_historyList);
-		item->setData(Qt::UserRole, path);
-		item->setToolTip(path);
-		if (idx >= 0)
-		{
-			item->setText(pts[idx].displayName);
-			const QColor c = idx < static_cast<int>(colors.size())
-				? toQColor(colors[idx])
-				: m_canvas->defaultDotColor();
-			item->setIcon(makeColorSwatchIcon(c));
-		}
-		else
-		{
-			// Sample is no longer on the map (e.g. re-indexed with a different set)
-			item->setText(QFileInfo(path).completeBaseName());
-			item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
-		}
+		fillHistoryItem(item, path);
 		if (path == currentPath) { m_historyList->setCurrentItem(item); }
 	}
 	m_historyList->verticalScrollBar()->setValue(scroll);
@@ -1597,9 +1950,10 @@ void SampleMapWindow::stopPreview()
 	}
 }
 
-void SampleMapWindow::onHoveredPointChanged(int /*pointIndex*/)
+void SampleMapWindow::onHoveredPointChanged(int pointIndex)
 {
 	updateStatusLabel();
+	prefetchAround(pointIndex);
 }
 
 void SampleMapWindow::onSelectedPointChanged(int /*pointIndex*/)
@@ -1667,12 +2021,14 @@ void SampleMapWindow::openInNewSampleTrack(const QString& filePath)
 void SampleMapWindow::closeEvent(QCloseEvent* event)
 {
 	cancelIndexing();
+	m_pendingAuditionPath.clear();
 	stopPreview();
 	QWidget::closeEvent(event);
 }
 
 void SampleMapWindow::hideEvent(QHideEvent* event)
 {
+	m_pendingAuditionPath.clear();
 	stopPreview();
 	QWidget::hideEvent(event);
 }

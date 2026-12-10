@@ -29,6 +29,7 @@
 #include <QColor>
 #include <QHash>
 #include <QMutex>
+#include <QPixmap>
 #include <QPointF>
 #include <QStringList>
 #include <QWidget>
@@ -53,9 +54,12 @@ namespace lmms
 {
 
 class PlayHandle;
+class SampleBuffer;
 
 namespace gui
 {
+
+class SamplePreviewLoader;
 
 class LMMS_EXPORT SampleMapCanvas : public QWidget
 {
@@ -103,9 +107,9 @@ public:
 
 	// Theme color properties
 	QColor backgroundColor() const { return m_backgroundColor; }
-	void setBackgroundColor(const QColor& c) { m_backgroundColor = c; update(); }
+	void setBackgroundColor(const QColor& c) { m_backgroundColor = c; invalidateDotLayer(); update(); }
 	QColor gridColor() const { return m_gridColor; }
-	void setGridColor(const QColor& c) { m_gridColor = c; update(); }
+	void setGridColor(const QColor& c) { m_gridColor = c; invalidateDotLayer(); update(); }
 	QColor defaultDotColor() const { return m_defaultDotColor; }
 	void setDefaultDotColor(const QColor& c) { m_defaultDotColor = c; recomputeColors(); update(); }
 	QColor highlightColor() const { return m_highlightColor; }
@@ -140,14 +144,37 @@ private:
 	void recomputeColors();
 	void updateHoverAt(const QPointF& screenPos, bool preserveCycleIfSameCluster);
 	bool matchesFilter(int pointIndex) const;
+	void rebuildFilterMask();
 	void zoomAt(float factor, const QPointF& anchorScreenPos);
+	float dotRadius() const;
+	void invalidateDotLayer() { m_dotLayerValid = false; }
+	void renderDotLayer(float dotRadius);
+	void recomputeGroupCentroids();
 
 	std::vector<SampleMapPoint> m_points;
 	std::vector<SampleMapGroup> m_groups;
 	std::vector<SampleMapColor> m_pointColors;
 	QHash<QString, int> m_pathIndex;
+	SampleMapSpatialIndex m_spatialIndex;
 
 	QString m_filterText;
+	std::vector<char> m_filterMask; // 1 = matches current filter; empty when no filter
+
+	// Cached rendering of all dots for the current view; hover/selection overlays are drawn on top
+	QPixmap m_dotLayer;
+	bool m_dotLayerValid = false;
+	float m_layerZoom = 0.0f;
+	float m_layerPanX = 0.0f;
+	float m_layerPanY = 0.0f;
+
+	struct GroupCentroid
+	{
+		int groupIndex;
+		float x;
+		float y;
+	};
+	std::vector<GroupCentroid> m_groupCentroids;
+	bool m_groupCentroidsValid = false;
 
 	// Fly-to animation (history navigation) and arrival pulse
 	QVariantAnimation* m_flyAnim = nullptr;
@@ -237,6 +264,10 @@ private slots:
 private:
 	void rebuildGroupBar();
 	void recordHistory(int pointIndex);
+	void fillHistoryItem(QListWidgetItem* item, const QString& path);
+	void startPreview(std::shared_ptr<const SampleBuffer> buffer);
+	void onPreviewLoaded(const QString& path, std::shared_ptr<const SampleBuffer> buffer);
+	void prefetchAround(int pointIndex);
 	void appendPointActions(QMenu& menu, int pointIndex);
 	void rebuildHistoryList();
 	void updateStatusLabel();
@@ -274,7 +305,9 @@ private:
 	std::atomic<bool> m_cancelFlag{false};
 	std::atomic<int> m_indexingGeneration{0};
 
-	// Audio preview handle
+	// Audio preview handle; samples are decoded off the GUI thread and cached
+	std::unique_ptr<SamplePreviewLoader> m_previewLoader;
+	QString m_pendingAuditionPath;
 	PlayHandle* m_previewPlayHandle = nullptr;
 	QRecursiveMutex m_pphMutex;
 };
