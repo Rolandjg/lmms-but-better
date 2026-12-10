@@ -5,6 +5,7 @@
 #include "SampleMapWindow.h"
 
 #include <QApplication>
+#include <QListWidget>
 #include <QSignalSpy>
 #include <QTest>
 #include <QWheelEvent>
@@ -122,6 +123,61 @@ private slots:
 		// Midpoint should be blended greenish-yellow
 		QVERIFY(colors[1].r > 100 && colors[1].r < 170);
 		QVERIFY(colors[1].g > 200);
+	}
+
+	void testAuditionHistoryRecordsAndJumpsBack()
+	{
+		SampleMapWindow win({}, QStringLiteral("History Test"));
+		win.setPersistenceEnabled(false);
+		win.resize(800, 480);
+		win.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+		std::vector<SampleMapPoint> pts(3);
+		for (int i = 0; i < 3; ++i)
+		{
+			pts[i].filePath = QStringLiteral("/tmp/s%1.wav").arg(i);
+			pts[i].displayName = QStringLiteral("s%1").arg(i);
+			pts[i].x = -0.6f + 0.6f * i;
+			pts[i].y = 0.0f;
+		}
+		win.setPointsForTesting(pts);
+		auto* canvas = win.canvas();
+
+		// Audition 0, 1, then 0 again -> 0 moves to the top, no duplicates
+		for (int idx : {0, 1, 0})
+		{
+			emit canvas->sampleAuditionRequested(idx);
+		}
+		QCOMPARE(win.auditionHistory(), (QStringList{QStringLiteral("/tmp/s0.wav"), QStringLiteral("/tmp/s1.wav")}));
+		QCOMPARE(win.historyList()->count(), 2);
+		QCOMPARE(win.historyList()->item(0)->text(), QStringLiteral("s0"));
+
+		// Clicking the older entry flies to it, selects it, and doesn't reorder the list
+		auto* list = win.historyList();
+		const QRect r = list->visualItemRect(list->item(1));
+		QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, r.center());
+		QCOMPARE(canvas->selectedIndex(), 1);
+		QCOMPARE(win.auditionHistory().first(), QStringLiteral("/tmp/s0.wav"));
+
+		QTRY_VERIFY_WITH_TIMEOUT(canvas->zoom() >= 5.9f, 2000);
+		const QPointF sp = canvas->mapToScreen(pts[1].x, pts[1].y);
+		QVERIFY(std::abs(sp.x() - canvas->width() * 0.5) < 2.0);
+		QVERIFY(std::abs(sp.y() - canvas->height() * 0.5) < 2.0);
+
+		// History is capped
+		std::vector<SampleMapPoint> many(SampleMapWindow::MaxHistory + 10);
+		for (int i = 0; i < static_cast<int>(many.size()); ++i)
+		{
+			many[i].filePath = QStringLiteral("/tmp/m%1.wav").arg(i);
+			many[i].displayName = QStringLiteral("m%1").arg(i);
+		}
+		win.setPointsForTesting(many);
+		for (int i = 0; i < static_cast<int>(many.size()); ++i)
+		{
+			emit canvas->sampleAuditionRequested(i);
+		}
+		QCOMPARE(win.auditionHistory().size(), SampleMapWindow::MaxHistory);
 	}
 };
 

@@ -53,6 +53,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMetaObject>
 #include <QMouseEvent>
@@ -60,6 +61,9 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -112,6 +116,23 @@ QPixmap makeColorSwatchIcon(const QColor& color, int size = 10)
 	return pm;
 }
 
+//! History list that lets entries be dragged onto tracks / instruments like file browser items.
+class SampleHistoryList : public QListWidget
+{
+public:
+	using QListWidget::QListWidget;
+
+protected:
+	void startDrag(Qt::DropActions /*supportedActions*/) override
+	{
+		QListWidgetItem* item = currentItem();
+		if (!item) { return; }
+		const QString path = item->data(Qt::UserRole).toString();
+		if (path.isEmpty()) { return; }
+		new StringPairDrag(QStringLiteral("samplefile"), path, embed::getIconPixmap("sample_file"), this);
+	}
+};
+
 } // namespace
 
 // ============================================================================
@@ -125,6 +146,64 @@ SampleMapCanvas::SampleMapCanvas(QWidget* parent)
 	setFocusPolicy(Qt::StrongFocus);
 	setMinimumSize(360, 260);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+	m_flyAnim = new QVariantAnimation(this);
+	m_flyAnim->setStartValue(0.0);
+	m_flyAnim->setEndValue(1.0);
+	m_flyAnim->setDuration(420);
+	m_flyAnim->setEasingCurve(QEasingCurve::InOutCubic);
+
+	m_pulseAnim = new QVariantAnimation(this);
+	m_pulseAnim->setStartValue(0.0);
+	m_pulseAnim->setEndValue(1.0);
+	m_pulseAnim->setDuration(650);
+	m_pulseAnim->setEasingCurve(QEasingCurve::OutCubic);
+	connect(m_pulseAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+		m_pulseT = v.toFloat();
+		update();
+	});
+	connect(m_pulseAnim, &QVariantAnimation::finished, this, [this] {
+		m_pulseT = -1.0f;
+		m_pulseIndex = -1;
+		update();
+	});
+}
+
+void SampleMapCanvas::flyToPoint(int pointIndex)
+{
+	if (pointIndex < 0 || pointIndex >= static_cast<int>(m_points.size())) { return; }
+
+	m_selectedIndex = pointIndex;
+	m_hoveredIndex = -1;
+	m_nearbyIndices.clear();
+	m_nearbyCycleIndex = 0;
+	emit selectedPointChanged(pointIndex);
+
+	m_flyAnim->stop();
+	m_pulseAnim->stop();
+	m_pulseT = -1.0f;
+	m_pulseIndex = pointIndex;
+
+	const float z0 = m_zoom;
+	const float zT = std::clamp(std::max(m_zoom, 6.0f), kMinZoom, kMaxZoom);
+	const float px0 = m_panX;
+	const float py0 = m_panY;
+	const float pxT = m_points[pointIndex].x;
+	const float pyT = m_points[pointIndex].y;
+
+	// Rebind the per-flight interpolation; zoom is interpolated in log space so it feels uniform
+	m_flyAnim->disconnect(this);
+	connect(m_flyAnim, &QVariantAnimation::valueChanged, this, [this, z0, zT, px0, py0, pxT, pyT](const QVariant& v) {
+		const float t = v.toFloat();
+		m_zoom = std::exp(std::log(z0) + (std::log(zT) - std::log(z0)) * t);
+		m_panX = px0 + (pxT - px0) * t;
+		m_panY = py0 + (pyT - py0) * t;
+		update();
+	});
+	connect(m_flyAnim, &QVariantAnimation::finished, this, [this] {
+		m_pulseAnim->start();
+	});
+	m_flyAnim->start();
 }
 
 void SampleMapCanvas::setData(
@@ -133,6 +212,15 @@ void SampleMapCanvas::setData(
 {
 	m_points = std::move(points);
 	m_groups = std::move(groups);
+	m_pathIndex.clear();
+	for (int i = 0; i < static_cast<int>(m_points.size()); ++i)
+	{
+		m_pathIndex.insert(m_points[i].filePath, i);
+	}
+	if (m_flyAnim) { m_flyAnim->stop(); }
+	if (m_pulseAnim) { m_pulseAnim->stop(); }
+	m_pulseIndex = -1;
+	m_pulseT = -1.0f;
 	m_hoveredIndex = -1;
 	m_selectedIndex = -1;
 	m_nearbyIndices.clear();
@@ -400,6 +488,23 @@ void SampleMapCanvas::paintEvent(QPaintEvent* /*event*/)
 		p.setPen(QPen(m_textColor, 2.0));
 		p.setBrush(fill);
 		p.drawEllipse(sp, dotRadius + 2.2f, dotRadius + 2.2f);
+	}
+
+	// 5b. "Here you are" pulse after flying to a point from the history panel
+	if (m_pulseIndex >= 0 && m_pulseIndex < n && m_pulseT >= 0.0f)
+	{
+		const QPointF sp = mapToScreen(m_points[m_pulseIndex].x, m_points[m_pulseIndex].y);
+		for (int ring = 0; ring < 2; ++ring)
+		{
+			const float t = std::clamp(m_pulseT * 1.25f - ring * 0.25f, 0.0f, 1.0f);
+			if (t <= 0.0f || t >= 1.0f) { continue; }
+			QColor c = m_highlightColor;
+			c.setAlphaF(0.85f * (1.0f - t));
+			p.setPen(QPen(c, 2.5f - 1.5f * t));
+			p.setBrush(Qt::NoBrush);
+			const float r = dotRadius + 4.0f + 30.0f * t;
+			p.drawEllipse(sp, r, r);
+		}
 	}
 
 	// 6. Draw hovered / active dot on top with accent ring
@@ -821,9 +926,46 @@ SampleMapWindow::SampleMapWindow(
 
 	rootLayout->addWidget(groupBar);
 
-	// --- Main 2D map canvas ---
-	m_canvas = new SampleMapCanvas(this);
-	rootLayout->addWidget(m_canvas, 1);
+	// --- Main 2D map canvas + "Recently heard" history panel ---
+	auto* splitter = new QSplitter(Qt::Horizontal, this);
+	splitter->setChildrenCollapsible(false);
+
+	m_canvas = new SampleMapCanvas(splitter);
+	splitter->addWidget(m_canvas);
+
+	auto* historyPanel = new QWidget(splitter);
+	auto* historyLayout = new QVBoxLayout(historyPanel);
+	historyLayout->setContentsMargins(0, 0, 0, 0);
+	historyLayout->setSpacing(4);
+
+	auto* historyHeader = new QWidget(historyPanel);
+	auto* historyHeaderLayout = new QHBoxLayout(historyHeader);
+	historyHeaderLayout->setContentsMargins(0, 0, 0, 0);
+	historyHeaderLayout->setSpacing(4);
+	m_historyCaption = new QLabel(tr("Recently heard"), historyHeader);
+	historyHeaderLayout->addWidget(m_historyCaption, 1);
+	auto* clearHistoryBtn = new QPushButton(tr("Clear"), historyHeader);
+	clearHistoryBtn->setToolTip(tr("Clear the list of recently heard samples"));
+	historyHeaderLayout->addWidget(clearHistoryBtn);
+	historyLayout->addWidget(historyHeader);
+
+	m_historyList = new SampleHistoryList(historyPanel);
+	m_historyList->setToolTip(tr("Samples you've auditioned, newest first.\n"
+		"Click: jump to it on the map  •  Right-click: actions  •  Drag: drop onto a track"));
+	m_historyList->setSelectionMode(QAbstractItemView::SingleSelection);
+	m_historyList->setDragEnabled(true);
+	m_historyList->setDragDropMode(QAbstractItemView::DragOnly);
+	m_historyList->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_historyList->setUniformItemSizes(true);
+	m_historyList->setTextElideMode(Qt::ElideMiddle);
+	historyLayout->addWidget(m_historyList, 1);
+
+	splitter->addWidget(historyPanel);
+	splitter->setStretchFactor(0, 1);
+	splitter->setStretchFactor(1, 0);
+	splitter->setSizes({600, 190});
+	historyPanel->setMinimumWidth(140);
+	rootLayout->addWidget(splitter, 1);
 
 	// --- Bottom status & progress bar ---
 	auto* bottomBar = new QWidget(this);
@@ -850,6 +992,13 @@ SampleMapWindow::SampleMapWindow(
 	connect(resetBtn, &QPushButton::clicked, m_canvas, &SampleMapCanvas::resetView);
 	connect(m_reindexBtn, &QPushButton::clicked, this, [this] { startIndexing(true); });
 	connect(addGroupBtn, &QPushButton::clicked, this, &SampleMapWindow::onAddGroupClicked);
+	connect(clearHistoryBtn, &QPushButton::clicked, this, [this] {
+		m_history.clear();
+		rebuildHistoryList();
+	});
+	connect(m_historyList, &QListWidget::itemClicked, this, &SampleMapWindow::onHistoryItemActivated);
+	connect(m_historyList, &QListWidget::itemActivated, this, &SampleMapWindow::onHistoryItemActivated);
+	connect(m_historyList, &QListWidget::customContextMenuRequested, this, &SampleMapWindow::onHistoryContextMenu);
 
 	connect(m_canvas, &SampleMapCanvas::sampleAuditionRequested, this, &SampleMapWindow::onSampleAuditionRequested);
 	connect(m_canvas, &SampleMapCanvas::stopAuditionRequested, this, &SampleMapWindow::stopPreview);
@@ -1128,6 +1277,8 @@ QString SampleMapWindow::groupNameForId(int groupId) const
 
 void SampleMapWindow::rebuildGroupBar()
 {
+	rebuildHistoryList();
+
 	while (m_groupChipsLayout->count() > 0)
 	{
 		auto* item = m_groupChipsLayout->takeAt(0);
@@ -1246,6 +1397,20 @@ void SampleMapWindow::onCanvasContextMenu(int pointIndex, const QPoint& globalPo
 
 	if (pointIndex >= 0 && pointIndex < static_cast<int>(m_canvas->points().size()))
 	{
+		appendPointActions(menu, pointIndex);
+	}
+	else
+	{
+		menu.addAction(tr("Reset zoom & pan"), m_canvas, &SampleMapCanvas::resetView);
+		menu.addAction(tr("Re-index samples"), this, [this]() { startIndexing(true); });
+	}
+
+	menu.exec(globalPos);
+}
+
+void SampleMapWindow::appendPointActions(QMenu& menu, int pointIndex)
+{
+	{
 		const auto& pt = m_canvas->points()[pointIndex];
 		auto* header = menu.addAction(pt.displayName);
 		header->setEnabled(false);
@@ -1302,20 +1467,14 @@ void SampleMapWindow::onCanvasContextMenu(int pointIndex, const QPoint& globalPo
 			FileRevealer::reveal(path);
 		});
 	}
-	else
-	{
-		menu.addAction(tr("Reset zoom & pan"), m_canvas, &SampleMapCanvas::resetView);
-		menu.addAction(tr("Re-index samples"), this, [this]() { startIndexing(true); });
-	}
-
-	menu.exec(globalPos);
 }
 
 void SampleMapWindow::onSampleAuditionRequested(int pointIndex)
 {
-	if (!Engine::audioEngine()) { return; }
 	const auto& pts = m_canvas->points();
 	if (pointIndex < 0 || pointIndex >= static_cast<int>(pts.size())) { return; }
+	if (m_recordHistory) { recordHistory(pointIndex); }
+	if (!Engine::audioEngine()) { return; }
 
 	QMutexLocker locker(&m_pphMutex);
 	stopPreview();
@@ -1333,6 +1492,96 @@ void SampleMapWindow::onSampleAuditionRequested(int pointIndex)
 			delete s;
 		}
 	}
+}
+
+void SampleMapWindow::recordHistory(int pointIndex)
+{
+	const auto& pts = m_canvas->points();
+	if (pointIndex < 0 || pointIndex >= static_cast<int>(pts.size())) { return; }
+
+	const QString& path = pts[pointIndex].filePath;
+	m_history.removeAll(path);
+	m_history.prepend(path);
+	while (m_history.size() > MaxHistory)
+	{
+		m_history.removeLast();
+	}
+	rebuildHistoryList();
+}
+
+void SampleMapWindow::rebuildHistoryList()
+{
+	if (!m_historyList) { return; }
+
+	const int scroll = m_historyList->verticalScrollBar()->value();
+	const QString currentPath = m_historyList->currentItem()
+		? m_historyList->currentItem()->data(Qt::UserRole).toString()
+		: QString();
+
+	m_historyList->clear();
+	const auto& pts = m_canvas->points();
+	const auto& colors = m_canvas->pointColors();
+	for (const QString& path : m_history)
+	{
+		const int idx = m_canvas->indexOfPath(path);
+		auto* item = new QListWidgetItem(m_historyList);
+		item->setData(Qt::UserRole, path);
+		item->setToolTip(path);
+		if (idx >= 0)
+		{
+			item->setText(pts[idx].displayName);
+			const QColor c = idx < static_cast<int>(colors.size())
+				? toQColor(colors[idx])
+				: m_canvas->defaultDotColor();
+			item->setIcon(makeColorSwatchIcon(c));
+		}
+		else
+		{
+			// Sample is no longer on the map (e.g. re-indexed with a different set)
+			item->setText(QFileInfo(path).completeBaseName());
+			item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+		}
+		if (path == currentPath) { m_historyList->setCurrentItem(item); }
+	}
+	m_historyList->verticalScrollBar()->setValue(scroll);
+
+	m_historyCaption->setText(m_history.isEmpty()
+		? tr("Recently heard")
+		: tr("Recently heard (%1)").arg(m_history.size()));
+}
+
+void SampleMapWindow::onHistoryItemActivated(QListWidgetItem* item)
+{
+	if (!item) { return; }
+	const int idx = m_canvas->indexOfPath(item->data(Qt::UserRole).toString());
+	if (idx < 0) { return; }
+
+	m_canvas->flyToPoint(idx);
+	// Replay without reshuffling the list under the user's cursor
+	m_recordHistory = false;
+	onSampleAuditionRequested(idx);
+	m_recordHistory = true;
+}
+
+void SampleMapWindow::onHistoryContextMenu(const QPoint& pos)
+{
+	QListWidgetItem* item = m_historyList->itemAt(pos);
+	if (!item) { return; }
+	const QString path = item->data(Qt::UserRole).toString();
+	const int idx = m_canvas->indexOfPath(path);
+	if (idx < 0) { return; }
+
+	m_historyList->setCurrentItem(item);
+	m_canvas->flyToPoint(idx);
+
+	QMenu menu(this);
+	menu.addAction(tr("Remove from history"), this, [this, path]() {
+		m_history.removeAll(path);
+		rebuildHistoryList();
+	});
+	menu.addSeparator();
+	appendPointActions(menu, idx);
+	menu.exec(m_historyList->viewport()->mapToGlobal(pos));
 }
 
 void SampleMapWindow::stopPreview()
@@ -1380,7 +1629,7 @@ void SampleMapWindow::updateStatusLabel()
 	else
 	{
 		m_statusLabel->setText(
-			tr("%1 samples  •  Click dot: audition  •  Scroll on dot: cycle nearby  •  Drag empty: pan  •  Right-click: label")
+			tr("%1 samples  •  Click dot: audition  •  Scroll on dot: cycle nearby  •  Drag empty: pan  •  Right-click: label  •  Recently heard: click to jump back")
 				.arg(total));
 	}
 }

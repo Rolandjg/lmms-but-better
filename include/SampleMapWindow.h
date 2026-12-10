@@ -42,7 +42,11 @@ class QCheckBox;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
+class QMenu;
 class QProgressBar;
+class QVariantAnimation;
 class QPushButton;
 
 namespace lmms
@@ -87,6 +91,10 @@ public:
 	void zoomIn();
 	void zoomOut();
 	void resetView();
+	//! Select a point and smoothly pan/zoom the view onto it, then pulse it.
+	void flyToPoint(int pointIndex);
+	//! Index of the point with the given file path, or -1.
+	int indexOfPath(const QString& filePath) const { return m_pathIndex.value(filePath, -1); }
 	void setAuditionOnScroll(bool enabled) { m_auditionOnScroll = enabled; }
 	bool auditionOnScroll() const { return m_auditionOnScroll; }
 
@@ -137,8 +145,15 @@ private:
 	std::vector<SampleMapPoint> m_points;
 	std::vector<SampleMapGroup> m_groups;
 	std::vector<SampleMapColor> m_pointColors;
+	QHash<QString, int> m_pathIndex;
 
 	QString m_filterText;
+
+	// Fly-to animation (history navigation) and arrival pulse
+	QVariantAnimation* m_flyAnim = nullptr;
+	QVariantAnimation* m_pulseAnim = nullptr;
+	int m_pulseIndex = -1;
+	float m_pulseT = -1.0f;
 
 	float m_zoom = 1.0f;
 	float m_panX = 0.0f;
@@ -197,6 +212,11 @@ public:
 	void setPointsForTesting(std::vector<SampleMapPoint> points);
 	void setPersistenceEnabled(bool enabled) { m_persistenceEnabled = enabled; }
 
+	//! File paths of recently auditioned samples, most recent first.
+	const QStringList& auditionHistory() const { return m_history; }
+	QListWidget* historyList() const { return m_historyList; }
+	static constexpr int MaxHistory = 50;
+
 	void startIndexing(bool ignoreCache = false);
 	void cancelIndexing();
 
@@ -211,9 +231,14 @@ private slots:
 	void onSelectedPointChanged(int pointIndex);
 	void onCanvasContextMenu(int pointIndex, const QPoint& globalPos);
 	void onAddGroupClicked();
+	void onHistoryItemActivated(QListWidgetItem* item);
+	void onHistoryContextMenu(const QPoint& pos);
 
 private:
 	void rebuildGroupBar();
+	void recordHistory(int pointIndex);
+	void appendPointActions(QMenu& menu, int pointIndex);
+	void rebuildHistoryList();
 	void updateStatusLabel();
 	void persistLabels();
 	void openInNewAudioFileProcessor(const QString& filePath, bool songEditor);
@@ -233,6 +258,11 @@ private:
 	QHBoxLayout* m_groupChipsLayout = nullptr;
 	QProgressBar* m_progressBar = nullptr;
 	QLabel* m_statusLabel = nullptr;
+	QListWidget* m_historyList = nullptr;
+	QLabel* m_historyCaption = nullptr;
+
+	QStringList m_history;
+	bool m_recordHistory = true;
 
 	std::vector<SampleMapGroup> m_groups;
 	QHash<QString, int> m_fileGroupMap;
