@@ -42,6 +42,8 @@ class QGridLayout;
 namespace lmms
 {
 
+class AudioRecorder;
+
 namespace scripting
 {
 class ScriptRunner;
@@ -50,6 +52,7 @@ class ScriptRunner;
 namespace gui
 {
 
+class AudioRecorderWindow;
 class CommandPalette;
 class ScriptConsole;
 class MidiCapture;
@@ -83,6 +86,10 @@ public:
 	ScriptConsole* scriptConsole();
 	//! Show the output of a script started from the command line in the Script Console
 	void attachScriptRunner(scripting::ScriptRunner* runner);
+
+	//! Full-featured DAW microphone / line-in audio recorder and its studio window
+	AudioRecorder* audioRecorder();
+	AudioRecorderWindow* audioRecorderWindow();
 
 
 	void refocus();
@@ -188,6 +195,7 @@ public slots:
 	void toggleProjectNotesWin();
 	void toggleMicrotunerWin();
 	void toggleScriptConsole();
+	void toggleAudioRecorderWin();
 	void toggleMixerWin();
 	void togglePianoRollWin();
 	void toggleControllerRack();
@@ -298,6 +306,9 @@ private:
 	MidiCapture* m_midiCapture = nullptr;
 	ScriptConsole* m_scriptConsole = nullptr;
 	QAction* m_scriptConsoleAction = nullptr;
+	AudioRecorder* m_audioRecorder = nullptr;
+	AudioRecorderWindow* m_audioRecorderWindow = nullptr;
+	QAction* m_audioRecorderAction = nullptr;
 
 	SessionState m_session;
 	

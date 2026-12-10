@@ -282,11 +282,62 @@ void SampleClip::setIsPlaying(bool isPlaying)
 
 
 
+void SampleClip::beginLiveRecording(sample_rate_t sampleRate)
+{
+	m_liveRecording = true;
+	m_liveRecordedFrames = 0;
+	m_liveSampleRate = sampleRate > 0 ? sampleRate : Engine::audioEngine()->outputSampleRate();
+	m_livePeaks.clear();
+	setAutoResize(true);
+	setStartTimeOffset(0);
+	changeLength(1);
+	emit liveRecordingUpdated();
+}
+
+void SampleClip::appendLivePeaks(const LivePeak* peaks, std::size_t count, f_cnt_t totalFrames)
+{
+	if (!m_liveRecording) { return; }
+	if (peaks && count > 0)
+	{
+		m_livePeaks.insert(m_livePeaks.end(), peaks, peaks + count);
+	}
+	m_liveRecordedFrames = totalFrames;
+	const auto framesPerTick = Engine::framesPerTick(m_liveSampleRate);
+	if (framesPerTick > 0)
+	{
+		const int ticks = std::max(1, static_cast<int>(m_liveRecordedFrames / framesPerTick));
+		if (ticks != length())
+		{
+			changeLength(ticks);
+		}
+	}
+	emit liveRecordingUpdated();
+}
+
+void SampleClip::finishLiveRecording()
+{
+	if (!m_liveRecording) { return; }
+	m_liveRecording = false;
+	m_livePeaks.clear();
+	m_liveRecordedFrames = 0;
+	emit liveRecordingUpdated();
+}
+
 void SampleClip::updateLength()
 {
 	// If the clip has already been manually resized, don't automatically resize it.
 	if (getAutoResize())
 	{
+		if (m_liveRecording)
+		{
+			const auto framesPerTick = Engine::framesPerTick(m_liveSampleRate);
+			if (framesPerTick > 0)
+			{
+				changeLength(std::max(1, static_cast<int>(m_liveRecordedFrames / framesPerTick)));
+			}
+			emit liveRecordingUpdated();
+			return;
+		}
 		if (getTrack()->trackContainer() == Engine::patternStore())
 		{
 			changeLength(TimePos::ticksPerBar() * Engine::patternStore()->lengthOfPattern(getTrack()->getClipNum(this)));

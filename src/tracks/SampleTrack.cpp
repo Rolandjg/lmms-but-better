@@ -108,6 +108,10 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		{
 			Clip * clip = getClip( i );
 			auto sClip = dynamic_cast<SampleClip*>(clip);
+			if (!sClip || sClip->isLiveRecording())
+			{
+				continue;
+			}
 
 			if( _start >= sClip->startPosition() && _start < sClip->endPosition() )
 			{
@@ -256,6 +260,14 @@ void SampleTrack::setPlayingClips( bool isPlaying )
 void SampleTrack::updateMixerChannel()
 {
 	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+}
+
+
+void SampleTrack::setRecordArmed(bool armed)
+{
+	if (m_recordArmed == armed) { return; }
+	m_recordArmed = armed;
+	emit recordArmedChanged(armed);
 }
 
 

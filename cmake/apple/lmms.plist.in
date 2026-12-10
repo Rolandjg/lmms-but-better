@@ -149,5 +149,7 @@
         <string>True</string>
         <key>NSRequiresAquaSystemAppearance</key>
         <string>False</string>
+        <key>NSMicrophoneUsageDescription</key>
+        <string>LMMS needs microphone access to record audio into sample tracks.</string>
   </dict>
 </plist>

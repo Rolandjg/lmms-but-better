@@ -44,6 +44,8 @@
 #include <QSplitter>
 
 #include "AboutDialog.h"
+#include "AudioRecorder.h"
+#include "AudioRecorderWindow.h"
 #include "AutomationEditor.h"
 #include "CommandPalette.h"
 #include "ControllerRackView.h"
@@ -288,6 +290,10 @@ MainWindow::~MainWindow()
 	// TODO: Close tools
 	// dependencies are such that the editors must be destroyed BEFORE Song is deletect in Engine::destroy
 	//   see issue #2015 on github
+	delete m_audioRecorderWindow;
+	m_audioRecorderWindow = nullptr;
+	delete m_audioRecorder;
+	m_audioRecorder = nullptr;
 	delete getGUI()->automationEditor();
 	delete getGUI()->pianoRoll();
 	delete getGUI()->songEditor();
@@ -399,6 +405,12 @@ void MainWindow::finalize()
 	m_scriptConsoleAction->setShortcutContext(Qt::ApplicationShortcut);
 	connect(m_scriptConsoleAction, &QAction::triggered, this, &MainWindow::toggleScriptConsole);
 	QWidget::addAction(m_scriptConsoleAction);
+
+	m_audioRecorderAction = new QAction(embed::getIcon("record"), tr("Audio Recorder"), this);
+	m_audioRecorderAction->setShortcut(keySequence(Qt::CTRL, Qt::Key_9));
+	m_audioRecorderAction->setShortcutContext(Qt::ApplicationShortcut);
+	connect(m_audioRecorderAction, &QAction::triggered, this, &MainWindow::toggleAudioRecorderWin);
+	QWidget::addAction(m_audioRecorderAction);
 	edit_menu->addAction(embed::getIcon("microtuner"), tr("Scales and keymaps"),
 		this, SLOT(toggleMicrotunerWin()));
 	edit_menu->addAction(embed::getIcon("setup_general"), tr("Settings"),
@@ -505,7 +517,7 @@ void MainWindow::finalize()
 	m_toolBarLayout->addWidget( m_metronomeToggle, 0, 7 );
 	// Column 8 is the spacer the song editor put before the tempo display; keep a gap after it
 	m_toolBarLayout->addWidget( captureButton, 0, 8, Qt::AlignLeft );
-	m_toolBarLayout->setColumnMinimumWidth( 9, 32 );
+	m_toolBarLayout->setColumnMinimumWidth( 10, 24 );
 
 
 	// window-toolbar
@@ -537,6 +549,10 @@ void MainWindow::finalize()
 		tr("Show/hide project notes") + " (" + ctrlShortcutText(Qt::Key_7) + ")", this, SLOT(toggleProjectNotesWin()), m_toolBar);
 	project_notes_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_7));
 
+	auto audio_recorder_window = new ToolButton(embed::getIcon("record"),
+		tr("Show/hide Audio Recorder (Microphone)") + " (" + ctrlShortcutText(Qt::Key_9) + ")", this, SLOT(toggleAudioRecorderWin()), m_toolBar);
+	audio_recorder_window->setObjectName(QStringLiteral("audioRecorderButton"));
+
 	m_toolBarLayout->addWidget( song_editor_window, 1, 1 );
 	m_toolBarLayout->addWidget( pattern_editor_window, 1, 2 );
 	m_toolBarLayout->addWidget( piano_roll_window, 1, 3 );
@@ -544,6 +560,7 @@ void MainWindow::finalize()
 	m_toolBarLayout->addWidget( mixer_window, 1, 5 );
 	m_toolBarLayout->addWidget( controllers_window, 1, 6 );
 	m_toolBarLayout->addWidget( project_notes_window, 1, 7 );
+	m_toolBarLayout->addWidget( audio_recorder_window, 1, 8 );
 
 	auto tileWindowsButton = new ToolButton(embed::getIcon("tile_windows"),
 		tr("Tile windows: arrange the windows side by side instead of letting them float"), nullptr, nullptr, m_toolBar);
@@ -551,7 +568,7 @@ void MainWindow::finalize()
 	tileWindowsButton->setChecked(m_tiling->isEnabled());
 	connect(tileWindowsButton, &ToolButton::toggled, m_tiling, &TilingWindowManager::setEnabled);
 	connect(m_tiling, &TilingWindowManager::enabledChanged, tileWindowsButton, &ToolButton::setChecked);
-	m_toolBarLayout->addWidget(tileWindowsButton, 1, 8, Qt::AlignLeft);
+	m_toolBarLayout->addWidget(tileWindowsButton, 1, 9, Qt::AlignLeft);
 	m_toolBarLayout->setColumnStretch( 100, 1 );
 
 	auto commandPaletteButton = new CommandPaletteButton(m_toolBar);
@@ -1187,6 +1204,40 @@ void MainWindow::attachScriptRunner(scripting::ScriptRunner* runner)
 
 
 
+AudioRecorder* MainWindow::audioRecorder()
+{
+	if (!m_audioRecorder)
+	{
+		m_audioRecorder = new AudioRecorder(this);
+	}
+	return m_audioRecorder;
+}
+
+
+
+
+AudioRecorderWindow* MainWindow::audioRecorderWindow()
+{
+	if (!m_audioRecorderWindow)
+	{
+		m_audioRecorderWindow = new AudioRecorderWindow(audioRecorder());
+		auto* sub = addWindowedWidget(m_audioRecorderWindow);
+		sub->hide();
+	}
+	return m_audioRecorderWindow;
+}
+
+
+
+
+void MainWindow::toggleAudioRecorderWin()
+{
+	toggleWindow(audioRecorderWindow());
+}
+
+
+
+
 void MainWindow::updateViewMenu()
 {
 	m_viewMenu->clear();
@@ -1223,6 +1274,7 @@ void MainWindow::updateViewMenu()
 			      this, SLOT(toggleProjectNotesWin())
 		);
 	m_viewMenu->addAction(m_scriptConsoleAction);
+	m_viewMenu->addAction(m_audioRecorderAction);
 
 	m_viewMenu->addSeparator();
 	

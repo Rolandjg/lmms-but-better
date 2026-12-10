@@ -28,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QSpacerItem>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "ConfigManager.h"
@@ -66,6 +67,18 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_tlb->setIcon(embed::getIcon("sample_track"));
 	m_tlb->show();
 
+	m_recordArmBtn = new QToolButton(getTrackSettingsWidget());
+	m_recordArmBtn->setObjectName(QStringLiteral("sampleTrackRecordArm"));
+	m_recordArmBtn->setText(QStringLiteral("R"));
+	m_recordArmBtn->setCheckable(true);
+	m_recordArmBtn->setChecked(_t->isRecordArmed());
+	m_recordArmBtn->setFixedSize(20, 20);
+	m_recordArmBtn->setFocusPolicy(Qt::NoFocus);
+	m_recordArmBtn->setToolTip(tr("Arm this Sample Track for audio recording"));
+	connect(m_recordArmBtn, &QToolButton::toggled, _t, &SampleTrack::setRecordArmed);
+	connect(_t, &SampleTrack::recordArmedChanged, m_recordArmBtn, &QToolButton::setChecked);
+	m_recordArmBtn->show();
+
 	m_mixerChannelNumber = new MixerChannelLcdSpinBox(2, getTrackSettingsWidget(), tr("Mixer channel"), this);
 	m_mixerChannelNumber->setToolTip(tr("%1+left-click to create and assign a new mixer channel").arg(UI_ALT_KEY));
 	m_mixerChannelNumber->show();
@@ -90,6 +103,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 	layout->addWidget(m_tlb);
+	layout->addWidget(m_recordArmBtn);
 	layout->addWidget(m_mixerChannelNumber);
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);

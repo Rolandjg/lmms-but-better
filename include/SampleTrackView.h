@@ -29,6 +29,8 @@
 #include "SampleTrack.h"
 #include "TrackView.h"
 
+class QToolButton;
+
 namespace lmms
 {
 
@@ -93,6 +95,7 @@ private slots:
 
 private:
 	SampleTrackWindow * m_window;
+	QToolButton* m_recordArmBtn = nullptr;
 	MixerChannelLcdSpinBox* m_mixerChannelNumber;
 	Knob * m_volumeKnob;
 	Knob * m_panningKnob;

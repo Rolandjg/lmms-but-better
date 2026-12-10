@@ -41,6 +41,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
+#include "AudioRecorder.h"
 #include "AutomationEditor.h"
 #include "ConfigManager.h"
 #include "DeprecationHelper.h"
@@ -542,6 +543,19 @@ void CommandPalette::collectCommands()
 				// Go through the toolbar button so its checked state stays in sync
 				auto button = getGUI()->mainWindow()->findChild<QAbstractButton*>("metronomeToggle");
 				if (button) { button->click(); }
+			}});
+		addCommand({"transport/record_audio", tr("Record audio from microphone"), tr("Transport"), QString(),
+			embed::getIcon("record"), [] {
+				if (auto* mw = getGUI()->mainWindow())
+				{
+					auto* rec = mw->audioRecorder();
+					if (rec->isActive()) { rec->stopRecording(false); }
+					else { rec->startRecording(); }
+				}
+			}});
+		addCommand({"transport/open_audio_recorder", tr("Open Audio Recorder window"), tr("View"), QString(),
+			embed::getIcon("record"), [] {
+				if (auto* mw = getGUI()->mainWindow()) { mw->toggleAudioRecorderWin(); }
 			}});
 	}
 

@@ -92,6 +92,7 @@ SampleClipView::SampleClipView( SampleClip * _clip, TrackView * _tv ) :
 
 	// track future changes of SampleClip
 	connect(m_clip, SIGNAL(sampleChanged()), this, SLOT(updateSample()));
+	connect(m_clip, &SampleClip::liveRecordingUpdated, this, &SampleClipView::update);
 
 	connect(m_clip, SIGNAL(wasReversed()), this, SLOT(update()));
 
@@ -699,9 +700,10 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 
 	bool muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
 	bool selected = isSelected();
+	const bool liveRec = m_clip->isLiveRecording();
 
 	QLinearGradient lingrad(0, 0, 0, height());
-	QColor c = painter.background().color();
+	QColor c = liveRec ? QColor(120, 26, 36) : painter.background().color();
 	if (muted) { c = c.darker(150); }
 	if (selected) { c = c.darker(150); }
 
@@ -760,7 +762,47 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 
 	const auto sampleRextX = static_cast<int>(offsetStart) - m_paintPixmapXPosition;
 
-	if (sample.sampleSize() > 0)
+	if (liveRec)
+	{
+		// Draw incremental live-recording waveform directly from peak buckets
+		const auto& peaks = m_clip->livePeaks();
+		const int pixX = static_cast<int>(m_paintPixmapXPosition);
+		const int drawLeft = std::max(0, -pixX + BORDER_WIDTH);
+		const int drawRight = std::min(viewPortRect.width() - 1, width() - pixX - BORDER_WIDTH);
+		const int midY = height() / 2;
+		const float halfH = std::max(2.0f, (height() - 2 * spacing) * 0.46f);
+
+		// Subtle center baseline
+		p.setPen(QColor(255, 140, 145, 70));
+		p.drawLine(drawLeft, midY, std::max(drawLeft, drawRight), midY);
+
+		if (!peaks.empty() && width() > 2 * BORDER_WIDTH)
+		{
+			const int totalClipW = std::max(1, width() - 2 * BORDER_WIDTH);
+			p.setPen(QColor(255, 115, 120));
+			for (int vx = drawLeft; vx <= drawRight; ++vx)
+			{
+				const int clipX = vx + m_paintPixmapXPosition - BORDER_WIDTH;
+				if (clipX < 0 || clipX >= totalClipW) { continue; }
+				const std::size_t idx0 = static_cast<std::size_t>(
+					(static_cast<double>(clipX) / totalClipW) * peaks.size());
+				const std::size_t idx1 = std::min(peaks.size(),
+					std::max(idx0 + 1, static_cast<std::size_t>(
+						(static_cast<double>(clipX + 1) / totalClipW) * peaks.size())));
+				float lo = 0.0f;
+				float hi = 0.0f;
+				for (std::size_t k = idx0; k < idx1; ++k)
+				{
+					lo = std::min(lo, peaks[k].min);
+					hi = std::max(hi, peaks[k].max);
+				}
+				const int yTop = static_cast<int>(midY - std::clamp(hi, -1.0f, 1.0f) * halfH);
+				const int yBot = static_cast<int>(midY - std::clamp(lo, -1.0f, 1.0f) * halfH);
+				p.drawLine(vx, yTop, vx, std::max(yTop + 1, yBot));
+			}
+		}
+	}
+	else if (sample.sampleSize() > 0)
 	{
 		const auto param = SampleThumbnail::VisualizeParameters{
 			.sampleRect = QRect(sampleRextX, spacing, sampleLength, height() - spacing),
@@ -772,12 +814,43 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 		m_sampleThumbnail.visualize(param, p);
 	}
 
-	paintFades(p, -m_paintPixmapXPosition);
+	if (!liveRec)
+	{
+		paintFades(p, -m_paintPixmapXPosition);
+	}
 
-	QString name = PathUtil::cleanName(m_clip->m_sample.sampleFile());
+	QString name = liveRec
+		? (m_clip->name().isEmpty() ? tr("Recording...") : m_clip->name())
+		: PathUtil::cleanName(m_clip->m_sample.sampleFile());
 	paintTextLabel(name, p);
 
 	paintClipFrame(p, body, c, false);
+
+	if (liveRec)
+	{
+		// Recording border highlight and REC indicator matching LMMS recording crimson (#ff525c)
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setPen(QPen(QColor(255, 82, 92), 1.5));
+		p.setBrush(Qt::NoBrush);
+		p.drawRect(QRectF(body).adjusted(0.75, 0.75, -0.75, -0.75));
+
+		const int badgeX = -m_paintPixmapXPosition + 6;
+		const int badgeY = height() - 15;
+		if (badgeX + 42 >= 0 && badgeX < viewPortRect.width())
+		{
+			p.setPen(QPen(QColor(10, 11, 13), 1.0));
+			p.setBrush(QColor(14, 16, 19, 210));
+			p.drawRoundedRect(QRectF(badgeX, badgeY, 38, 12), 2, 2);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(255, 82, 92));
+			p.drawEllipse(QPointF(badgeX + 7, badgeY + 6), 2.8, 2.8);
+			p.setFont(adjustedToPixelSize(p.font(), 8));
+			p.setPen(QColor(220, 226, 234));
+			p.drawText(QRectF(badgeX + 12, badgeY, 24, 12), Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("REC"));
+		}
+		p.restore();
+	}
 
 	// draw the 'muted' pixmap only if the clip was manually muted
 	if( m_clip->isMuted() )

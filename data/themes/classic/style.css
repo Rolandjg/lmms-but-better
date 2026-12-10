@@ -1147,3 +1147,66 @@ lmms--gui--LmmsPalette {
 	qproperty-highlight: #202020;
 	qproperty-highlightedText: #ffffff;
 }
+
+QToolButton#sampleTrackRecordArm {
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: transparent;
+	color: #c0c0c0;
+	font-weight: bold;
+	font-size: 10px;
+	padding: 0px;
+	margin: 0px 2px 0px 0px;
+}
+
+QToolButton#sampleTrackRecordArm:hover {
+	border: 1px solid rgba(255, 255, 255, 40);
+	background: rgba(255, 255, 255, 25);
+	color: #ffffff;
+}
+
+QToolButton#sampleTrackRecordArm:checked {
+	border: 1px solid #f06a6e;
+	background: #c83238;
+	color: #ffffff;
+}
+
+lmms--gui--AudioRecorderWindow QWidget#recorderToolBar {
+	background: #3d434b;
+	border-bottom: 1px solid #202328;
+}
+
+lmms--gui--AudioRecorderWindow QFrame#recorderToolbarSep {
+	background: #202328;
+	border: none;
+}
+
+lmms--gui--AudioRecorderWindow QToolButton#recorderRecordButton[recState="recording"] {
+	background: #c83238;
+	border: 1px solid #ff7b82;
+	color: #ffffff;
+}
+
+lmms--gui--AudioRecorderWindow QToolButton#recorderRecordButton[recState="armed"] {
+	background: #66581c;
+	border: 1px solid #e6d04c;
+	color: #fff2a0;
+}
+
+lmms--gui--AudioRecorderWindow QLabel#recorderStatusLabel {
+	border-radius: 2px;
+	padding: 3px 8px;
+	background: #24282e;
+	border: 1px solid #16181c;
+	color: #c8c8c8;
+}
+
+lmms--gui--AudioRecorderWindow QLabel#recorderStatusLabel[recState="ready"] {
+	color: #4afd85;
+}
+
+lmms--gui--AudioRecorderWindow QLabel#recorderStatusLabel[recState="recording"] {
+	background: #5a1c20;
+	border: 1px solid #c83238;
+	color: #ff858c;
+}

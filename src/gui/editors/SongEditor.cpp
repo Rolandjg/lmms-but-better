@@ -39,6 +39,7 @@
 #include "ActionGroup.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
+#include "AudioRecorder.h"
 #include "AutomatableSlider.h"
 #include "ClipView.h"
 #include "ComboBox.h"
@@ -1003,7 +1004,7 @@ ComboBoxModel *SongEditor::snappingModel() const
 
 
 SongEditorWindow::SongEditorWindow(Song* song) :
-	Editor(Engine::audioEngine()->audioDev()->supportsCapture(), false),
+	Editor(AudioRecorder::hasCaptureBackend() || Engine::audioEngine()->audioDev()->supportsCapture(), false),
 	m_editor(new SongEditor(song)),
 	m_crtlAction( nullptr ),
 	m_snapSizeLabel( new QLabel( m_toolBar ) )
@@ -1235,6 +1236,26 @@ void SongEditorWindow::play()
 
 void SongEditorWindow::record()
 {
+	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+	{
+		auto* rec = mw->audioRecorder();
+		connect(rec, &AudioRecorder::stateChanged, this, [this](AudioRecorder::State st) {
+			const bool active = (st == AudioRecorder::State::Recording || st == AudioRecorder::State::CountIn
+				|| st == AudioRecorder::State::WaitingForSignal);
+			m_editor->m_timeLine->setRecording(active);
+			m_editor->m_positionLine->setRecording(active);
+		}, Qt::UniqueConnection);
+
+		if (rec->isActive())
+		{
+			rec->stopRecording(false);
+		}
+		else
+		{
+			rec->startRecording(AudioRecorder::RecordingMode::Standalone);
+		}
+		return;
+	}
 	m_editor->m_song->record();
 	m_editor->m_timeLine->setRecording(true);
 	m_editor->m_positionLine->setRecording(true);
@@ -1245,6 +1266,26 @@ void SongEditorWindow::record()
 
 void SongEditorWindow::recordAccompany()
 {
+	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+	{
+		auto* rec = mw->audioRecorder();
+		connect(rec, &AudioRecorder::stateChanged, this, [this](AudioRecorder::State st) {
+			const bool active = (st == AudioRecorder::State::Recording || st == AudioRecorder::State::CountIn
+				|| st == AudioRecorder::State::WaitingForSignal);
+			m_editor->m_timeLine->setRecording(active);
+			m_editor->m_positionLine->setRecording(active);
+		}, Qt::UniqueConnection);
+
+		if (rec->isActive())
+		{
+			rec->stopRecording(false);
+		}
+		else
+		{
+			rec->startRecording(AudioRecorder::RecordingMode::OverdubWithSong);
+		}
+		return;
+	}
 	m_editor->m_song->playAndRecord();
 	m_editor->m_timeLine->setRecording(true);
 	m_editor->m_positionLine->setRecording(true);
@@ -1255,6 +1296,13 @@ void SongEditorWindow::recordAccompany()
 
 void SongEditorWindow::stop()
 {
+	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+	{
+		if (auto* rec = mw->audioRecorder(); rec && rec->isActive())
+		{
+			rec->stopRecording(false);
+		}
+	}
 	m_editor->m_song->stop();
 	getGUI()->pianoRoll()->stopRecording();
 	m_editor->m_timeLine->setRecording(false);

@@ -5,6 +5,7 @@ SET(LMMS_SRCS
 	gui/CommandPalette.cpp
 	gui/AudioAlsaSetupWidget.cpp
 	gui/AudioDeviceSetupWidget.cpp
+	gui/AudioRecorderWindow.cpp
 	gui/AutomatableModelView.cpp
 	gui/ControlLayout.cpp
 	gui/ControllerDialog.cpp

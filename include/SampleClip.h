@@ -107,6 +107,20 @@ public:
 	void setIsPlaying(bool isPlaying);
 	void setSampleBuffer(std::shared_ptr<const SampleBuffer> sb);
 
+	//! Incremental live-recording waveform display state (GUI thread only)
+	struct LivePeak
+	{
+		float min = 0.0f;
+		float max = 0.0f;
+	};
+	bool isLiveRecording() const { return m_liveRecording; }
+	void beginLiveRecording(sample_rate_t sampleRate);
+	void appendLivePeaks(const LivePeak* peaks, std::size_t count, f_cnt_t totalFrames);
+	void finishLiveRecording();
+	const std::vector<LivePeak>& livePeaks() const { return m_livePeaks; }
+	f_cnt_t liveRecordedFrames() const { return m_liveRecordedFrames; }
+	sample_rate_t liveSampleRate() const { return m_liveSampleRate; }
+
 	SampleClip* clone() override
 	{
 		return new SampleClip(*this);
@@ -128,6 +142,10 @@ private:
 	BoolModel m_recordModel;
 	bool m_isPlaying;
 	int m_startFrameOffset;
+	bool m_liveRecording = false;
+	f_cnt_t m_liveRecordedFrames = 0;
+	sample_rate_t m_liveSampleRate = 44100;
+	std::vector<LivePeak> m_livePeaks;
 	TimePos m_fadeIn = 0;
 	TimePos m_fadeOut = 0;
 	//! Accumulated resample factor relative to the sample file's own rate, reapplied when the file is loaded
@@ -171,6 +189,7 @@ private:
 signals:
 	void sampleChanged();
 	void wasReversed();
+	void liveRecordingUpdated();
 } ;
 
 

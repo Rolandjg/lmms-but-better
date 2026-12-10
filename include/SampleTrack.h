@@ -89,8 +89,12 @@ public:
 		m_isPlaying = playing;
 	}
 
+	bool isRecordArmed() const { return m_recordArmed; }
+	void setRecordArmed(bool armed);
+
 signals:
 	void playingChanged();
+	void recordArmedChanged(bool armed);
 
 public slots:
 	void updateClips();
@@ -103,6 +107,7 @@ private:
 	IntModel m_mixerChannelModel;
 	AudioBusHandle m_audioBusHandle;
 	bool m_isPlaying;
+	bool m_recordArmed = false;
 	QString m_frozenFrom;
 	QString m_frozenFromId;
 
