@@ -4,11 +4,25 @@
 
 #include "SampleMapWindow.h"
 
+#include "AudioDummy.h"
+#include "AudioEngine.h"
+#include "ConfigManager.h"
+#include "Engine.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
+#include "NotePlayHandle.h"
+#include "PatternEditor.h"
+#include "Song.h"
+
 #include <QApplication>
+#include <QDir>
 #include <QListWidget>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QWheelEvent>
+
+#include <memory>
 
 using namespace lmms;
 using namespace lmms::gui;
@@ -178,6 +192,102 @@ private slots:
 			emit canvas->sampleAuditionRequested(i);
 		}
 		QCOMPARE(win.auditionHistory().size(), SampleMapWindow::MaxHistory);
+	}
+
+	void testClickSampleAfterPatternEditorPlayStopDoesNotCrash()
+	{
+		QTemporaryDir configDir;
+		QVERIFY(configDir.isValid());
+		NotePlayHandleManager::init();
+		ConfigManager::inst()->loadConfigFile(configDir.path() + "/lmmsrc.xml");
+		ConfigManager::inst()->setWorkingDir(configDir.path() + "/work/");
+		ConfigManager::inst()->createWorkingDir();
+		ConfigManager::inst()->setValue("app", "configured", "1");
+		ConfigManager::inst()->setValue("audioengine", "audiodev", AudioDummy::name());
+		ConfigManager::inst()->setValue("ui", "enableautosave", "0");
+
+		auto gui = std::make_unique<GuiApplication>();
+		auto* mw = getGUI()->mainWindow();
+		QVERIFY(mw != nullptr);
+		mw->show();
+		mw->togglePatternEditorWin(true);
+		auto* patternEditor = getGUI()->patternEditor();
+		QVERIFY(patternEditor != nullptr);
+
+		const QString dataDir = qEnvironmentVariable("LMMS_DATA_DIR");
+		const QString sample1 = QDir(dataDir).filePath(QStringLiteral("samples/basses/bass01.ogg"));
+		const QString sample2 = QDir(dataDir).filePath(QStringLiteral("samples/basses/bass_acid01.ogg"));
+		QVERIFY2(QFile::exists(sample1), qPrintable(sample1));
+		QVERIFY2(QFile::exists(sample2), qPrintable(sample2));
+
+		auto* win = SampleMapWindow::openForDirectories({}, QStringLiteral("Pattern Focus Test"));
+		win->setPersistenceEnabled(false);
+		std::vector<SampleMapPoint> pts(2);
+		pts[0].filePath = sample1;
+		pts[0].displayName = QStringLiteral("bass01");
+		pts[0].x = -0.5f; pts[0].y = 0.0f;
+		pts[1].filePath = sample2;
+		pts[1].displayName = QStringLiteral("bass_acid01");
+		pts[1].x = 0.5f; pts[1].y = 0.0f;
+		win->setPointsForTesting(pts);
+
+		auto* canvas = win->canvas();
+		QVERIFY(QTest::qWaitForWindowExposed(win));
+
+		// 1. Click first sample in Sample Map to start preview PlayHandle
+		const QPoint p0 = canvas->mapToScreen(-0.5f, 0.0f).toPoint();
+		const QPoint p1 = canvas->mapToScreen(0.5f, 0.0f).toPoint();
+		QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, p0);
+
+		// Wait for async preview decode & AudioEngine to absorb the PlayHandle
+		QTRY_VERIFY_WITH_TIMEOUT(!Engine::audioEngine()->playHandles().isEmpty(), 3000);
+		QTest::qWait(50);
+
+		// 2. Focus Pattern Editor, play and stop/pause (triggers AudioEngine::clear())
+		patternEditor->activateWindow();
+		patternEditor->setFocus();
+		Engine::getSong()->playPattern();
+		QTest::qWait(40);
+		Engine::getSong()->togglePause();
+		QTest::qWait(40);
+		Engine::getSong()->stop();
+		QTest::qWait(50);
+
+		// 3. While focused on Pattern Editor, click samples in Sample Map (uncached and cached)
+		for (int i = 0; i < 4; ++i)
+		{
+			patternEditor->setFocus();
+			QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, (i % 2 == 0) ? p1 : p0);
+			QTest::qWait(40);
+		}
+
+		// Repeat stop + click cycle, including clicking an entry in the "Recently heard" list
+		Engine::getSong()->playPattern();
+		QTest::qWait(30);
+		Engine::getSong()->stop();
+		QTest::qWait(50);
+		patternEditor->setFocus();
+		QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, p0);
+		QTest::qWait(40);
+
+		if (win->historyList()->count() > 0)
+		{
+			Engine::getSong()->playPattern();
+			QTest::qWait(30);
+			Engine::getSong()->stop();
+			QTest::qWait(50);
+			patternEditor->setFocus();
+			const QRect itemRect = win->historyList()->visualItemRect(win->historyList()->item(0));
+			QTest::mouseClick(win->historyList()->viewport(), Qt::LeftButton, Qt::NoModifier, itemRect.center());
+			QTest::qWait(40);
+		}
+
+		// removePlayHandle(nullptr) must be a safe no-op
+		Engine::audioEngine()->removePlayHandle(nullptr);
+
+		win->close();
+		QCoreApplication::processEvents();
+		gui.reset();
 	}
 };
 

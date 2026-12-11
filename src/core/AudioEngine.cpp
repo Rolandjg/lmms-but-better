@@ -35,6 +35,7 @@
 #include "Song.h"
 #include "EnvelopeAndLfoParameters.h"
 #include "NotePlayHandle.h"
+#include "SamplePlayHandle.h"
 #include "ConfigManager.h"
 
 // platform-specific audio-interface-classes
@@ -377,10 +378,22 @@ void AudioEngine::clearInternal()
 	// TODO: m_midiClient->noteOffAll();
 	for (auto ph : m_playHandles)
 	{
-		if (ph->type() != PlayHandle::Type::InstrumentPlayHandle)
+		if (ph->type() == PlayHandle::Type::InstrumentPlayHandle
+			|| ph->type() == PlayHandle::Type::PresetPreviewHandle)
 		{
-			m_playHandlesToRemove.push_back(ph);
+			continue;
 		}
+		// Never delete thread-affine handles from a different thread (e.g. GUI-owned preview handles)
+		if (ph->affinityMatters() && ph->affinity() != QThread::currentThread())
+		{
+			continue;
+		}
+		// Externally-owned sample previews keep doneMayReturnTrue == false and are removed explicitly by their owner
+		if (const auto* sph = dynamic_cast<const SamplePlayHandle*>(ph); sph && !sph->doneMayReturnTrue())
+		{
+			continue;
+		}
+		m_playHandlesToRemove.push_back(ph);
 	}
 }
 
@@ -485,51 +498,54 @@ bool AudioEngine::addPlayHandle( PlayHandle* handle )
 
 void AudioEngine::removePlayHandle(PlayHandle * ph)
 {
+	if (!ph) { return; }
 	requestChangeInModel();
+	// Check m_newPlayHandles and m_playHandles BEFORE dereferencing ph,
+	// in case it was already removed and deleted (e.g. under high load).
+	LocklessListElement* foundNew = nullptr;
+	LocklessListElement* foundNewPrev = nullptr;
+	for (LocklessListElement* e = m_newPlayHandles.first(), *ePrev = nullptr; e; ePrev = e, e = e->next)
+	{
+		if (e->value == ph)
+		{
+			foundNew = e;
+			foundNewPrev = ePrev;
+			break;
+		}
+	}
+	PlayHandleList::Iterator it = std::find(m_playHandles.begin(), m_playHandles.end(), ph);
+	if (!foundNew && it == m_playHandles.end())
+	{
+		doneChangeInModel();
+		return;
+	}
+
 	// check thread affinity as we must not delete play-handles
 	// which were created in a thread different than the audio engine thread
 	if (ph->affinityMatters() && ph->affinity() == QThread::currentThread())
 	{
 		ph->audioBusHandle()->removePlayHandle(ph);
-		bool removedFromList = false;
-		// Check m_newPlayHandles first because doing it the other way around
-		// creates a race condition
-		for( LocklessListElement * e = m_newPlayHandles.first(),
-				* ePrev = nullptr; e; ePrev = e, e = e->next )
+		if (foundNew)
 		{
-			if (e->value == ph)
+			if (foundNewPrev)
 			{
-				if( ePrev )
-				{
-					ePrev->next = e->next;
-				}
-				else
-				{
-					m_newPlayHandles.setFirst( e->next );
-				}
-				m_newPlayHandles.free( e );
-				removedFromList = true;
-				break;
+				foundNewPrev->next = foundNew->next;
 			}
+			else
+			{
+				m_newPlayHandles.setFirst(foundNew->next);
+			}
+			m_newPlayHandles.free(foundNew);
 		}
-		// Now check m_playHandles
-		PlayHandleList::Iterator it = std::find(m_playHandles.begin(), m_playHandles.end(), ph);
 		if (it != m_playHandles.end())
 		{
 			m_playHandles.erase(it);
-			removedFromList = true;
 		}
-		// Only deleting PlayHandles that were actually found in the list
-		// "fixes crash when previewing a preset under high load"
-		// (See tobydox's 2008 commit 4583e48)
-		if ( removedFromList )
+		if (ph->type() == PlayHandle::Type::NotePlayHandle)
 		{
-			if (ph->type() == PlayHandle::Type::NotePlayHandle)
-			{
-				NotePlayHandleManager::release(dynamic_cast<NotePlayHandle*>(ph));
-			}
-			else { delete ph; }
+			NotePlayHandleManager::release(dynamic_cast<NotePlayHandle*>(ph));
 		}
+		else { delete ph; }
 	}
 	else
 	{

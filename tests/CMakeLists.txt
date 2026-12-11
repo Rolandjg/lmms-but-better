@@ -229,8 +229,9 @@ set_tests_properties(WorkspaceControlsTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 	TIMEOUT 60)
 
+set_target_properties(SampleMapWindowTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(SampleMapWindowTest PROPERTIES
-	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
 set_target_properties(AudioRecorderWindowTest PROPERTIES ENABLE_EXPORTS ON)

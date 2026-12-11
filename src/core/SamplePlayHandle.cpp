@@ -149,7 +149,7 @@ bool SamplePlayHandle::isFinished() const
 
 bool SamplePlayHandle::isFromTrack( const Track * _track ) const
 {
-	return m_track == _track || m_patternTrack == _track;
+	return _track != nullptr && (m_track == _track || m_patternTrack == _track);
 }
 
 

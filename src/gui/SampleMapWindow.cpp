@@ -1775,13 +1775,10 @@ void SampleMapWindow::startPreview(std::shared_ptr<const SampleBuffer> buffer)
 
 	auto* s = new SamplePlayHandle(new lmms::Sample{std::move(buffer)});
 	s->setDoneMayReturnTrue(false);
+	// addPlayHandle() takes ownership and deletes s on failure (e.g. criticalXRuns)
 	if (Engine::audioEngine()->addPlayHandle(s))
 	{
 		m_previewPlayHandle = s;
-	}
-	else
-	{
-		delete s;
 	}
 }
 

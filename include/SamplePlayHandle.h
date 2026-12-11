@@ -66,6 +66,10 @@ public:
 	{
 		m_doneMayReturnTrue = _enable;
 	}
+	bool doneMayReturnTrue() const
+	{
+		return m_doneMayReturnTrue;
+	}
 
 	void setPatternTrack(PatternTrack* pt)
 	{

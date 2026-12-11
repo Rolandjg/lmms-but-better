@@ -1590,16 +1590,13 @@ void AudioRecorderWindow::onAuditionSelectedTake()
 		{
 			auto* handle = new SamplePlayHandle(take.filePath);
 			handle->setDoneMayReturnTrue(false);
+			// addPlayHandle() takes ownership and deletes handle on failure
 			if (Engine::audioEngine()->addPlayHandle(handle))
 			{
 				m_previewHandle = handle;
 				m_previewingTakeId = id;
 				m_auditionBtn->setIcon(embed::getIcon("stop"));
 				m_auditionBtn->setText(tr("Stop"));
-			}
-			else
-			{
-				delete handle;
 			}
 			break;
 		}
