@@ -100,6 +100,28 @@ private:
 
 } ;
 
+//! RAII helper that temporarily sets a JournallingObject's journalling flag and always restores it.
+class JournallingGuard
+{
+public:
+	JournallingGuard(JournallingObject* obj, bool newState)
+		: m_obj(obj)
+	{
+		if (m_obj) { m_obj->saveJournallingState(newState); }
+	}
+
+	~JournallingGuard()
+	{
+		if (m_obj) { m_obj->restoreJournallingState(); }
+	}
+
+	JournallingGuard(const JournallingGuard&) = delete;
+	JournallingGuard& operator=(const JournallingGuard&) = delete;
+
+private:
+	JournallingObject* m_obj;
+};
+
 
 } // namespace lmms
 

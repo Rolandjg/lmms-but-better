@@ -130,12 +130,23 @@ ClipView::ClipView( Clip * clip,
 
 ClipView::~ClipView()
 {
+	restoreClipJournalling();
 	delete m_hint;
 	// we have to give our track-container the focus because otherwise the
 	// op-buttons of our track-widgets could become focus and when the user
 	// presses space for playing song, just one of these buttons is pressed
 	// which results in unwanted effects
 	m_trackView->trackContainerView()->setFocus();
+}
+
+
+void ClipView::restoreClipJournalling()
+{
+	if (m_journallingSuspended && m_clip)
+	{
+		m_clip->restoreJournallingState();
+		m_journallingSuspended = false;
+	}
 }
 
 
@@ -481,6 +492,9 @@ void ClipView::paintClipFrame(QPainter& p, const QRect& body, const QColor& colo
 
 void ClipView::mousePressEvent( QMouseEvent * me )
 {
+	// Ensure any previous gesture whose mouseReleaseEvent was lost does not leave journalling disabled
+	restoreClipJournalling();
+
 	const auto pos = position(me);
 
 	// Right now, active is only used on right/mid clicks actions, so we use a ternary operator
@@ -517,13 +531,6 @@ void ClipView::mousePressEvent( QMouseEvent * me )
 				getGUI()->songEditor()->m_editor->selectAllClips( false );
 				m_clip->addJournalCheckPoint();
 
-				// Action::Move, Action::Resize and Action::ResizeLeft
-				// Action::Split action doesn't disable Clip journalling
-				if (m_action == Action::Move || m_action == Action::Resize || m_action == Action::ResizeLeft)
-				{
-					m_clip->setJournalling(false);
-				}
-
 				setInitialPos(pos);
 				setInitialOffsets();
 
@@ -554,6 +561,14 @@ void ClipView::mousePressEvent( QMouseEvent * me )
 				{
 					m_action = Action::Move;
 					setCursor( Qt::SizeAllCursor );
+				}
+
+				// Action::Move, Action::Resize and Action::ResizeLeft suspend undo checkpoints during drag;
+				// Action::Split does not disable Clip journalling.
+				if (m_action == Action::Move || m_action == Action::Resize || m_action == Action::ResizeLeft)
+				{
+					m_clip->saveJournallingState(false);
+					m_journallingSuspended = true;
 				}
 
 				if( m_action == Action::Move )
@@ -871,11 +886,6 @@ void ClipView::mouseReleaseEvent( QMouseEvent * me )
 	{
 		setSelected( !isSelected() );
 	}
-	else if( m_action == Action::Move || m_action == Action::Resize || m_action == Action::ResizeLeft )
-	{
-		// TODO: Fix m_clip->setJournalling() consistency
-		m_clip->setJournalling( true );
-	}
 	else if( m_action == Action::Split )
 	{
 		const float ppb = m_trackView->trackContainerView()->pixelsPerBar();
@@ -891,6 +901,7 @@ void ClipView::mouseReleaseEvent( QMouseEvent * me )
 		setMarkerEnabled(false);
 	}
 
+	restoreClipJournalling();
 	m_action = Action::None;
 	delete m_hint;
 	m_hint = nullptr;
@@ -1269,7 +1280,7 @@ bool ClipView::splitClip(const TimePos pos)
 	if (splitPos <= m_initialClipPos || splitPos >= m_initialClipEnd) { return false; }
 
 	m_clip->getTrack()->addJournalCheckPoint();
-	m_clip->getTrack()->saveJournallingState(false);
+	JournallingGuard trackGuard(m_clip->getTrack(), false);
 
 	auto rightClip = m_clip->clone();
 
@@ -1288,7 +1299,6 @@ bool ClipView::splitClip(const TimePos pos)
 		right->setFadeIn(0);
 	}
 
-	m_clip->getTrack()->restoreJournallingState();
 	return true;
 }
 

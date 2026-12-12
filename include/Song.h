@@ -264,8 +264,10 @@ public:
 	//! leave the recent-projects list alone. The project counts as modified afterwards.
 	void restoreProjectState(const QString& filename);
 	//! The project as it would be saved (for inspecting it without writing a file). Without @p withGuiState
-	//! the editors' and project notes' state is left out, which is what a thread other than the GUI's can save
-	DataFile toDataFile(bool withGuiState = true);
+	//! the editors' and project notes' state is left out, which is what a thread other than the GUI's can save.
+	//! When @p crashSave is true, plugins should avoid blocking locks or calling into live plugin code and
+	//! serialize cached state so the recovery save can complete safely.
+	DataFile toDataFile(bool withGuiState = true, bool crashSave = false);
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
 	bool saveProjectFile(const QString & filename, bool withResources = false);
@@ -355,6 +357,7 @@ public:
 	}
 
 	bool isSavingProject() const;
+	bool isCrashSaving() const { return m_crashSaving; }
 
 	std::shared_ptr<const Scale> getScale(unsigned int index) const;
 	std::shared_ptr<const Keymap> getKeymap(unsigned int index) const;
@@ -470,6 +473,7 @@ private:
 	std::atomic<bool> m_paused;
 
 	bool m_savingProject;
+	bool m_crashSaving = false;
 	bool m_loadingProject;
 	bool m_restoringState = false;
 	bool m_isCancelled;

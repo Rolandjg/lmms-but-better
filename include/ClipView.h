@@ -329,6 +329,8 @@ private:
 	QColor m_markerColor;
 
 	bool m_needsUpdate;
+	bool m_journallingSuspended = false;
+	void restoreClipJournalling();
 	inline void setInitialPos( QPoint pos )
 	{
 		m_initialMousePos = pos;

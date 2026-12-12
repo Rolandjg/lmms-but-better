@@ -135,7 +135,7 @@ static void writeCrashSave(bool withGuiState)
 	QSaveFile file(lmms::ConfigManager::inst()->recoveryFile());
 	if (!file.open(QIODevice::WriteOnly)) { return; }
 	QTextStream stream(&file);
-	song->toDataFile(withGuiState).write(stream);
+	song->toDataFile(withGuiState, true).write(stream);
 	stream.flush();
 	if (file.commit()) { writeToStderr("Project saved to the recovery file\n"); }
 }

@@ -329,7 +329,7 @@ void MidiClipView::mergeClips(QVector<ClipView*> clipvs)
 
 	// For Undo/Redo
 	track->addJournalCheckPoint();
-	track->saveJournallingState(false);
+	JournallingGuard trackGuard(track, false);
 
 	// Find the earliest position of all the selected ClipVs
 	const auto earliestClipV = std::min_element(clipvs.constBegin(), clipvs.constEnd(),
@@ -360,7 +360,7 @@ void MidiClipView::mergeClips(QVector<ClipView*> clipvs)
 		return;
 	}
 
-	newMidiClip->saveJournallingState(false);
+	JournallingGuard newClipGuard(newMidiClip, false);
 
 	// Add the notes and remove the Clips that are being merged
 	for (auto clipv: clipvs)
@@ -405,9 +405,6 @@ void MidiClipView::mergeClips(QVector<ClipView*> clipvs)
 	newMidiClip->setAutoResize(false);
 	// Rearrange notes because we might have moved them
 	newMidiClip->rearrangeAllNotes();
-	// Restore journalling states now that the operation is finished
-	newMidiClip->restoreJournallingState();
-	track->restoreJournallingState();
 	// Update song
 	Engine::getSong()->setModified();
 	getGUI()->songEditor()->update();
@@ -415,8 +412,9 @@ void MidiClipView::mergeClips(QVector<ClipView*> clipvs)
 
 void MidiClipView::clearNotesOutOfBounds()
 {
-	m_clip->getTrack()->addJournalCheckPoint();
-	m_clip->getTrack()->saveJournallingState(false);
+	Track* track = m_clip->getTrack();
+	track->addJournalCheckPoint();
+	JournallingGuard trackGuard(track, false);
 
 	auto newClip = m_clip->clone();
 	newClip->clearNotes();
@@ -442,7 +440,6 @@ void MidiClipView::clearNotesOutOfBounds()
 	newClip->updateLength();
 
 	remove();
-	m_clip->getTrack()->restoreJournallingState();
 }
 
 void MidiClipView::bulkClearNotesOutOfBounds(QVector<ClipView*> clipvs)
@@ -910,8 +907,9 @@ bool MidiClipView::destructiveSplitClip(const TimePos pos)
 	// clip (bad), and a clip the same length as the original one (pointless).
 	if (splitPos <= m_initialClipPos || splitPos >= m_initialClipEnd) { return false; }
 
-	m_clip->getTrack()->addJournalCheckPoint();
-	m_clip->getTrack()->saveJournallingState(false);
+	Track* track = m_clip->getTrack();
+	track->addJournalCheckPoint();
+	JournallingGuard trackGuard(track, false);
 
 	auto leftClip = m_clip->clone();
 	leftClip->clearNotes();
@@ -960,7 +958,6 @@ bool MidiClipView::destructiveSplitClip(const TimePos pos)
 	rightClip->setStartTimeOffset(0);
 
 	remove();
-	m_clip->getTrack()->restoreJournallingState();
 	return true;
 }
 

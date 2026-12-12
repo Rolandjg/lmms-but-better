@@ -324,6 +324,42 @@ private slots:
 		QTRY_VERIFY_WITH_TIMEOUT(openedEffectDialog, 2000);
 		QVERIFY(!gearMenu->isVisible());
 	}
+
+	void interruptedClipDragDoesNotLeakJournallingState()
+	{
+		auto* song = Engine::getSong();
+		song->createEmptyProject();
+
+		auto* synth = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(synth);
+		auto* midiClip = dynamic_cast<MidiClip*>(synth->createClip(TimePos(0)));
+		QVERIFY(midiClip);
+		midiClip->setAutoResize(false);
+		midiClip->changeLength(TimePos(4, 0));
+		QCoreApplication::sendPostedEvents();
+
+		auto* synthView = viewOf(synth);
+		QVERIFY(synthView);
+		auto* clipView = synthView->getTrackContentWidget()->findChild<gui::MidiClipView*>();
+		QVERIFY(clipView);
+		QVERIFY(midiClip->isJournalling());
+
+		// Simulate starting a Move drag whose mouseReleaseEvent is lost (e.g. window switch),
+		// then clicking again in Knife (Split) mode and releasing.
+		const QPoint center = clipView->rect().center();
+		QMouseEvent press1(QEvent::MouseButtonPress, center, clipView->mapToGlobal(center),
+			Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(clipView, &press1);
+		QVERIFY(!midiClip->isJournalling());
+
+		m_gui->songEditor()->m_editor->setEditMode(gui::SongEditor::EditMode::Knife);
+		QMouseEvent press2(QEvent::MouseButtonPress, center, clipView->mapToGlobal(center),
+			Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(clipView, &press2);
+		QVERIFY(midiClip->isJournalling());
+
+		m_gui->songEditor()->m_editor->setEditMode(gui::SongEditor::EditMode::Draw);
+	}
 };
 
 QTEST_MAIN(TrackQuickActionsTest)

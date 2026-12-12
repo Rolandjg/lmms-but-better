@@ -1336,12 +1336,13 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 
 
 
-DataFile Song::toDataFile(bool withGuiState)
+DataFile Song::toDataFile(bool withGuiState, bool crashSave)
 {
 	using gui::getGUI;
 
 	DataFile dataFile( DataFile::Type::SongProject );
 	m_savingProject = true;
+	m_crashSaving = crashSave;
 
 	m_tempoModel.saveSettings( dataFile, dataFile.head(), "bpm" );
 	m_timeSigModel.saveSettings( dataFile, dataFile.head(), "timesig" );
@@ -1374,6 +1375,7 @@ DataFile Song::toDataFile(bool withGuiState)
 	saveScaleStates(dataFile, dataFile.content());
 	saveKeymapStates(dataFile, dataFile.content());
 
+	m_crashSaving = false;
 	m_savingProject = false;
 
 	return dataFile;

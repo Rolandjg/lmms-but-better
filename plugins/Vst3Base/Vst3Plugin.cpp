@@ -1372,12 +1372,21 @@ void Vst3Plugin::process(const SampleFrame* in, SampleFrame* out, f_cnt_t frames
 
 void Vst3Plugin::saveSettings(QDomDocument& doc, QDomElement& elem)
 {
-	syncControllerFromModels();
-	std::lock_guard<std::mutex> lock{m_processMutex};
+	const bool crashSave = Engine::getSong() && Engine::getSong()->isCrashSaving();
 	elem.setAttribute("uid", m_classInfo.uid);
 	elem.setAttribute("plugin-file", m_classInfo.modulePath);
 
-	if (!m_failed)
+	// During a crash-save, never block on m_processMutex (the crashed audio thread may still
+	// hold it) or call back into live plugin code (which may be the crashing plugin); fall back
+	// to the last cached component/controller state so the recovery file still commits all MIDI.
+	std::unique_lock<std::mutex> lock{m_processMutex, std::defer_lock};
+	if (!crashSave)
+	{
+		syncControllerFromModels();
+		lock.lock();
+	}
+
+	if (!crashSave && !m_failed)
 	{
 		try
 		{
@@ -1396,7 +1405,7 @@ void Vst3Plugin::saveSettings(QDomDocument& doc, QDomElement& elem)
 		base64::encode(m_lastComponentState.constData(), m_lastComponentState.size(), b64);
 		elem.setAttribute("chunk", b64);
 	}
-	if (m_controller && !m_failed)
+	if (!crashSave && m_controller && !m_failed)
 	{
 		try
 		{

@@ -8,7 +8,9 @@
 #include "DataFile.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "MidiClip.h"
 #include "Mixer.h"
+#include "Note.h"
 #include "ProjectRenderer.h"
 #include "ProjectResources.h"
 #include "SampleBuffer.h"
@@ -362,6 +364,54 @@ private slots:
 		QVERIFY(plain.ready && tapped.ready);
 		QVERIFY2(std::abs(plain.peak - 0.2f) < 0.01f, qPrintable(QString("plain %1").arg(plain.peak)));
 		QVERIFY2(std::abs(tapped.peak - 0.4f) < 0.01f, qPrintable(QString("tapped %1").arg(tapped.peak)));
+	}
+
+	void nonJournallingTracksAndMidiClipsAreStillSaved()
+	{
+		QTemporaryDir dir;
+		auto* song = Engine::getSong();
+
+		auto* trackWithMutedClipJournal = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		trackWithMutedClipJournal->setName("Melody");
+		auto* clip1 = dynamic_cast<MidiClip*>(trackWithMutedClipJournal->createClip(TimePos(0)));
+		clip1->addNote(Note(TimePos(48), TimePos(0), 60), false);
+		clip1->addNote(Note(TimePos(48), TimePos(48), 64), false);
+		clip1->setJournalling(false);
+
+		auto* trackWithMutedTrackJournal = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		trackWithMutedTrackJournal->setName("Bass");
+		auto* clip2 = dynamic_cast<MidiClip*>(trackWithMutedTrackJournal->createClip(TimePos(1, 0)));
+		clip2->addNote(Note(TimePos(96), TimePos(0), 36), false);
+		trackWithMutedTrackJournal->setJournalling(false);
+
+		// Crash-save path must include both tracks & all MIDI notes and clear the flag afterward
+		const auto crashDom = song->toDataFile(false, true);
+		QVERIFY(!song->isCrashSaving());
+		QCOMPARE(crashDom.elementsByTagName("midiclip").size(), 2);
+		QCOMPARE(crashDom.elementsByTagName("note").size(), 3);
+
+		// Normal save & reload path must also preserve every track and MIDI clip
+		const QString path = dir.filePath("recovery.mmp");
+		QVERIFY(song->saveProjectFile(path));
+
+		song->createEmptyProject();
+		song->loadProject(path);
+
+		int foundMelodyNotes = 0;
+		int foundBassNotes = 0;
+		for (Track* t : song->tracks())
+		{
+			if (t->name() == "Melody" && t->numOfClips() == 1)
+			{
+				if (auto* mc = dynamic_cast<MidiClip*>(t->getClip(0))) { foundMelodyNotes = static_cast<int>(mc->notes().size()); }
+			}
+			else if (t->name() == "Bass" && t->numOfClips() == 1)
+			{
+				if (auto* mc = dynamic_cast<MidiClip*>(t->getClip(0))) { foundBassNotes = static_cast<int>(mc->notes().size()); }
+			}
+		}
+		QCOMPARE(foundMelodyNotes, 2);
+		QCOMPARE(foundBassNotes, 1);
 	}
 };
 

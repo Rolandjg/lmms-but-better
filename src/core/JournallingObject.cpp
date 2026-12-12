@@ -69,19 +69,19 @@ void JournallingObject::addJournalCheckPoint()
 QDomElement JournallingObject::saveState( QDomDocument & _doc,
 							QDomElement & _parent )
 {
+	// Always serialize the object's state even when undo-journalling is temporarily suspended
+	// (e.g. during a drag or batch edit), so saves/autosaves/crash-saves never silently drop tracks or clips.
+	QDomElement _this = SerializingObject::saveState( _doc, _parent );
+
 	if( isJournalling() )
 	{
-		QDomElement _this = SerializingObject::saveState( _doc, _parent );
-
 		QDomElement journalNode = _doc.createElement( "journallingObject" );
 		journalNode.setAttribute( "id", id() );
 		journalNode.setAttribute( "metadata", true );
 		_this.appendChild( journalNode );
-
-		return _this;
-	} else {
-		return QDomElement();
 	}
+
+	return _this;
 }
 
 
