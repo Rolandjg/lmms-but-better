@@ -50,8 +50,8 @@ public:
 
 	static constexpr int DEFAULT_WIDTH = 245;
 
-	//! Instantiate the effect described by @p key, append it to the chain and open its controls
-	void addEffectFromKey(const Plugin::Descriptor::SubPluginFeatures::Key& key);
+	//! Instantiate the effect described by @p key, append it to the chain and open its controls/GUI
+	Effect* addEffectFromKey(const Plugin::Descriptor::SubPluginFeatures::Key& key);
 
 public slots:
 	void clearViews();

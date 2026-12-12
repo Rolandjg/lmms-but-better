@@ -253,11 +253,13 @@ void EffectRackView::addEffect()
 
 
 
-void EffectRackView::addEffectFromKey(const Plugin::Descriptor::SubPluginFeatures::Key& key)
+Effect* EffectRackView::addEffectFromKey(const Plugin::Descriptor::SubPluginFeatures::Key& key)
 {
-	if (!key.desc) { return; }
+	if (!key.desc) { return nullptr; }
 	auto keyCopy = key;
-	appendAndShow(Effect::instantiate(key.desc->name, fxChain(), &keyCopy));
+	Effect* fx = Effect::instantiate(key.desc->name, fxChain(), &keyCopy);
+	appendAndShow(fx);
+	return fx;
 }
 
 
@@ -269,12 +271,12 @@ void EffectRackView::appendAndShow(Effect* fx)
 	fxChain()->appendEffect( fx );
 	update();
 
-	// Find the effectView, and show the controls
+	// Find the effectView, and show the controls & native GUI immediately
 	for (const auto& effectView : m_effectViews)
 	{
 		if (effectView->effect() == fx)
 		{
-			effectView->editControls();
+			effectView->showControlsAndGui();
 			break;
 		}
 	}

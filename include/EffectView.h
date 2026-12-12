@@ -70,6 +70,8 @@ public:
 
 public slots:
 	void editControls();
+	//! Ensure the effect's control dialog and any native plugin GUI are visible.
+	void showControlsAndGui();
 	void moveUp();
 	void moveDown();
 	void deletePlugin();

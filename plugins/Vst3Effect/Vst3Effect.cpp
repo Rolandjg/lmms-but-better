@@ -181,6 +181,11 @@ Vst3FxControlDialog::Vst3FxControlDialog(Vst3FxControls* controls) :
 	setMinimumSize(400, 280);
 }
 
+void Vst3FxControlDialog::showNativeGui()
+{
+	if (m_widget) { m_widget->openEditorIfAvailable(); }
+}
+
 } // namespace gui
 
 

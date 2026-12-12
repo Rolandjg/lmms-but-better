@@ -33,6 +33,7 @@
 #include <QMenu>
 
 #include "BounceToAudio.h"
+#include "TrackQuickActions.h"
 #include <QPainter>
 #include <set>
 
@@ -249,7 +250,13 @@ void MidiClipView::constructContextMenu( QMenu * _cm )
 	_cm->insertAction(_cm->actions()[2], c);
 	connect(c, &QAction::triggered, this, &MidiClipView::setGhostInAutomationEditor);
 
-	_cm->insertSeparator(_cm->actions()[3]);
+	auto addAuto = new QAction(embed::getIcon("add_automation"), tr("Add automation track…"), _cm);
+	_cm->insertAction(_cm->actions()[3], addAuto);
+	connect(addAuto, &QAction::triggered, this, [this] {
+		quickAddAutomationTrack(getTrackView(), m_clip);
+	});
+
+	_cm->insertSeparator(_cm->actions()[4]);
 	_cm->addSeparator();
 
 	_cm->addAction( embed::getIcon( "edit_erase" ),

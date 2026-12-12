@@ -101,6 +101,8 @@ class Vst3FxControlDialog : public EffectControlDialog
 public:
 	explicit Vst3FxControlDialog(Vst3FxControls* controls);
 
+	Q_INVOKABLE void showNativeGui();
+
 private:
 	Vst3PluginWidget* m_widget = nullptr;
 };

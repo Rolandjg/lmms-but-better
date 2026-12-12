@@ -25,8 +25,10 @@
 #ifndef LMMS_GUI_TRACK_OPERATIONS_WIDGET_H
 #define LMMS_GUI_TRACK_OPERATIONS_WIDGET_H
 
+#include <QElapsedTimer>
 #include <QWidget>
 
+class QMenu;
 class QPushButton;
 
 namespace lmms::gui
@@ -49,8 +51,11 @@ public:
 	~TrackOperationsWidget() override = default;
 
 	TrackGrip* getTrackGrip() const { return m_trackGrip; }
+	QPushButton* getTrackOpsButton() const { return m_trackOps; }
+	QMenu* getTrackOpsMenu() const { return m_toMenu; }
 
 protected:
+	bool eventFilter(QObject* watched, QEvent* event) override;
 	void mousePressEvent( QMouseEvent * me ) override;
 
 	//! @brief Repaint the trackOperationsWidget
@@ -82,12 +87,17 @@ private slots:
 	void recordingOn();
 	void recordingOff();
 	void clearTrack(); //!< Clears all Clips from the track
+	void openTrackOpsMenu();
+	void addAutomationTrack();
+	void quickAddEffect();
 
 private:
 	TrackView * m_trackView;
 
 	TrackGrip* m_trackGrip;
 	QPushButton * m_trackOps;
+	QMenu* m_toMenu;
+	QElapsedTimer m_lastGearClick;
 	AutomatableButton* m_muteBtn;
 	AutomatableButton* m_soloBtn;
 

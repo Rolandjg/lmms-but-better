@@ -25,11 +25,13 @@
 
 #include <QGraphicsOpacityEffect>
 #include <QLayout>
+#include <QMdiArea>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QPainter>
 
 #include "EffectView.h"
+#include "EffectControlDialog.h"
 #include "DummyEffect.h"
 #include "CaptionMenu.h"
 #include "embed.h"
@@ -128,6 +130,28 @@ void EffectView::editControls()
 		{
 			m_subWindow->hide();
 		}
+	}
+}
+
+
+void EffectView::showControlsAndGui()
+{
+	if (m_controlView)
+	{
+		m_controlView->show();
+	}
+	if (m_subWindow)
+	{
+		m_subWindow->show();
+		m_subWindow->raise();
+		if (auto* mdi = getGUI() && getGUI()->mainWindow() ? getGUI()->mainWindow()->workspace() : nullptr)
+		{
+			mdi->setActiveSubWindow(m_subWindow);
+		}
+	}
+	if (m_controlView && m_controlView->metaObject()->indexOfMethod("showNativeGui()") >= 0)
+	{
+		QMetaObject::invokeMethod(m_controlView, "showNativeGui");
 	}
 }
 

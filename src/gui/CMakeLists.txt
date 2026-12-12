@@ -51,6 +51,7 @@ SET(LMMS_SRCS
 	gui/SubWindow.cpp
 	gui/TilingWindowManager.cpp
 	gui/ToolPluginView.cpp
+	gui/TrackQuickActions.cpp
 
 	gui/clips/AutomationClipView.cpp
 	gui/clips/ClipView.cpp

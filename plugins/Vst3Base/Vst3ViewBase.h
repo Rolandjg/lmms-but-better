@@ -173,6 +173,8 @@ public:
 	~Vst3PluginWidget() override;
 
 	void toggleEditor(bool show);
+	//! Open the native VST3 editor window if the plugin provides one.
+	void openEditorIfAvailable();
 
 private:
 	void buildUi();

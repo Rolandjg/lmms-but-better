@@ -98,6 +98,11 @@ public:
 		return m_pianoView;
 	}
 
+	EffectRackView* effectRackView() const
+	{
+		return m_effectView;
+	}
+
 	static void dragEnterEventGeneric( QDragEnterEvent * _dee );
 
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;

@@ -1003,6 +1003,19 @@ void Vst3PluginWidget::rebuildParamPage()
 
 
 
+void Vst3PluginWidget::openEditorIfAvailable()
+{
+	if (!m_plugin || !m_toggleUiButton || !m_toggleUiButton->isEnabled() || m_toggleUiButton->isChecked())
+	{
+		return;
+	}
+	if (m_plugin->hasEditor())
+	{
+		m_toggleUiButton->setChecked(true);
+	}
+}
+
+
 void Vst3PluginWidget::toggleEditor(bool show)
 {
 	if (!m_toggleUiButton || !m_editorErrorLabel) { return; }

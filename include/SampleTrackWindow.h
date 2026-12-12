@@ -67,6 +67,11 @@ public:
 		return m_stv;
 	}
 
+	EffectRackView* effectRackView() const
+	{
+		return m_effectRack;
+	}
+
 
 public slots:
 	void textChanged(const QString & new_name);

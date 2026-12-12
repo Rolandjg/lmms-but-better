@@ -24,15 +24,18 @@
 
 #include "TrackOperationsWidget.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QHBoxLayout>
 #include <QMenu>
 
 #include "BounceToAudio.h"
+#include "TrackQuickActions.h"
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QTimer>
 
 #include "AutomatableButton.h"
 #include "AutomationClip.h"
@@ -40,6 +43,7 @@
 #include "ColorChooser.h"
 #include "ConfigManager.h"
 #include "DataFile.h"
+#include "DeprecationHelper.h"
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrackView.h"
@@ -63,8 +67,9 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	setToolTip(tr("Press <%1> while clicking on move-grip "
 				"to begin a new drag'n'drop action." ).arg(UI_COPY_KEY) );
 
-	auto toMenu = new QMenu(this);
-	connect( toMenu, SIGNAL(aboutToShow()), this, SLOT(updateMenu()));
+	m_toMenu = new QMenu(this);
+	connect( m_toMenu, SIGNAL(aboutToShow()), this, SLOT(updateMenu()));
+	m_toMenu->installEventFilter(this);
 
 
 	setObjectName( "automationEnabled" );
@@ -86,9 +91,12 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 
 	m_trackOps = new QPushButton(operationsWidget);
 	m_trackOps->setFocusPolicy( Qt::NoFocus );
-	m_trackOps->setMenu( toMenu );
-	m_trackOps->setToolTip(tr("Actions"));
+	m_trackOps->setToolTip(trackSupportsEffects(m_trackView->getTrack())
+		? tr("Track actions (double-click to add effect)")
+		: tr("Actions"));
 	m_trackOps->setCursor(Qt::PointingHandCursor);
+	m_trackOps->installEventFilter(this);
+	connect(m_trackOps, &QPushButton::clicked, this, &TrackOperationsWidget::openTrackOpsMenu);
 
 	m_muteBtn = new AutomatableButton(operationsWidget, tr("Mute"));
 	m_muteBtn->setCheckable(true);
@@ -274,11 +282,85 @@ void TrackOperationsWidget::resetClipColors()
 }
 
 
+bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
+{
+	if (watched == m_toMenu
+		&& (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
+	{
+		auto* me = static_cast<QMouseEvent*>(event);
+		if (me->button() == Qt::LeftButton)
+		{
+			const QPoint localInGear = m_trackOps->mapFromGlobal(globalPosition(me));
+			if (m_trackOps->rect().contains(localInGear))
+			{
+				const bool isDoubleClick = event->type() == QEvent::MouseButtonDblClick
+					|| (m_lastGearClick.isValid() && m_lastGearClick.elapsed() <= QApplication::doubleClickInterval());
+				m_lastGearClick.invalidate();
+				m_toMenu->close();
+				if (isDoubleClick && trackSupportsEffects(m_trackView->getTrack()))
+				{
+					QTimer::singleShot(0, this, &TrackOperationsWidget::quickAddEffect);
+				}
+				return true;
+			}
+		}
+	}
+	else if (watched == m_trackOps && event->type() == QEvent::MouseButtonDblClick)
+	{
+		auto* me = static_cast<QMouseEvent*>(event);
+		if (me->button() == Qt::LeftButton && trackSupportsEffects(m_trackView->getTrack()))
+		{
+			m_lastGearClick.invalidate();
+			if (m_toMenu->isVisible()) { m_toMenu->close(); }
+			QTimer::singleShot(0, this, &TrackOperationsWidget::quickAddEffect);
+			return true;
+		}
+	}
+	return QWidget::eventFilter(watched, event);
+}
+
+
+void TrackOperationsWidget::openTrackOpsMenu()
+{
+	m_lastGearClick.restart();
+	m_toMenu->popup(m_trackOps->mapToGlobal(QPoint(0, m_trackOps->height())));
+}
+
+
+void TrackOperationsWidget::addAutomationTrack()
+{
+	quickAddAutomationTrack(m_trackView);
+}
+
+
+void TrackOperationsWidget::quickAddEffect()
+{
+	quickAddEffectToTrack(m_trackView);
+}
+
+
 void TrackOperationsWidget::updateMenu()
 {
-	QMenu * toMenu = m_trackOps->menu();
+	QMenu * toMenu = m_toMenu;
 	toMenu->clear();
 	auto track = m_trackView->getTrack();
+	bool addedQuickActions = false;
+	if (track->type() != Track::Type::Automation && track->type() != Track::Type::HiddenAutomation)
+	{
+		toMenu->addAction(embed::getIcon("add_automation"),
+			tr("Add automation track…"),
+			this, &TrackOperationsWidget::addAutomationTrack);
+		addedQuickActions = true;
+	}
+	if (QMenu* fxMenu = buildQuickAddEffectMenu(m_trackView, toMenu))
+	{
+		toMenu->addMenu(fxMenu);
+		addedQuickActions = true;
+	}
+	if (addedQuickActions)
+	{
+		toMenu->addSeparator();
+	}
 	if (track->trackContainer() == Engine::getSong()
 		&& (track->type() == Track::Type::Instrument || track->type() == Track::Type::Sample
 			|| track->type() == Track::Type::Pattern))

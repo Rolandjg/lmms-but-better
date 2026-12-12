@@ -33,6 +33,7 @@
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
 
+class QButtonGroup;
 class QScrollArea;
 class QTableView;
 class QLineEdit;
@@ -47,6 +48,8 @@ public:
 	DualColumnFilterProxyModel(QObject* parent = nullptr) : QSortFilterProxyModel(parent)
 	{
 	}
+
+	QString effectTypeFilter() const { return m_effectTypeFilter; }
 
 	void setEffectTypeFilter(const QString& filter)
 	{
@@ -68,7 +71,8 @@ protected:
 		
 		bool nameFilterPassed = nameRegularExpression.match(name).capturedStart() != -1;
 
-		bool typeFilterPassed = type.contains(m_effectTypeFilter, Qt::CaseInsensitive);
+		bool typeFilterPassed = m_effectTypeFilter.isEmpty()
+			|| type.compare(m_effectTypeFilter, Qt::CaseInsensitive) == 0;
 
 		return nameFilterPassed && typeFilterPassed;
 	}
@@ -78,13 +82,23 @@ private:
 };
 
 
-class EffectSelectDialog : public QDialog
+class LMMS_EXPORT EffectSelectDialog : public QDialog
 {
 	Q_OBJECT
 public:
-	EffectSelectDialog(QWidget* parent);
+	EffectSelectDialog(QWidget* parent, const QString& initialTypeFilter = QString());
 
 	Effect* instantiateSelectedPlugin(EffectChain* parent);
+	const EffectKey& selectedKey() const { return m_currentSelection; }
+	bool hasSelection() const { return m_currentSelection.isValid(); }
+
+	void setTypeFilter(const QString& type);
+	QString activeTypeFilter() const { return m_model.effectTypeFilter(); }
+	void setQuery(const QString& query);
+	int visibleCount() const;
+	QString visibleName(int row) const;
+	QString visibleType(int row) const;
+	void acceptRow(int row);
 
 protected slots:
 	void acceptSelection();
@@ -103,6 +117,7 @@ private:
 	QTableView* m_pluginList;
 	QScrollArea* m_scrollArea;
 	QLineEdit* m_filterEdit;
+	QButtonGroup* m_typeButtonGroup = nullptr;
 };
 
 } // namespace lmms::gui

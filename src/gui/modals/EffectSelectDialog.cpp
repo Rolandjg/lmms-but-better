@@ -30,6 +30,7 @@
 #include "PluginFactory.h"
 
 #include <QApplication>
+#include <QButtonGroup>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -47,7 +48,7 @@
 namespace lmms::gui
 {
 
-EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
+EffectSelectDialog::EffectSelectDialog(QWidget* parent, const QString& initialTypeFilter) :
 	QDialog(parent),
 	m_effectKeys(),
 	m_currentSelection(),
@@ -108,8 +109,17 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	QVBoxLayout* leftSectionLayout = new QVBoxLayout();
 
-	QStringList buttonLabels = { tr("All"), "LMMS", "LADSPA", "LV2", "VST" };
-	QStringList buttonSearchString = { "", "LMMS", "LADSPA", "LV2", "VST" };
+	QStringList buttonLabels = { tr("All"), "LMMS", "LADSPA", "LV2", "VST", "VST3" };
+	QStringList buttonSearchString = { "", "LMMS", "LADSPA", "LV2", "VST", "VST3" };
+	m_typeButtonGroup = new QButtonGroup(this);
+	m_typeButtonGroup->setExclusive(true);
+
+	int buttonWidth = 64;
+	const QFontMetrics fm(font());
+	for (const QString& label : buttonLabels)
+	{
+		buttonWidth = std::max(buttonWidth, fm.horizontalAdvance(label) + 20);
+	}
 
 	for (int i = 0; i < buttonLabels.size(); ++i)
 	{
@@ -117,8 +127,13 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 		const QString& searchString = buttonSearchString[i];
 
 		QPushButton* button = new QPushButton(label, this);
-		button->setFixedSize(50, 50);
+		button->setObjectName(QStringLiteral("btn"));
+		button->setCheckable(true);
+		button->setChecked(initialTypeFilter.compare(searchString, Qt::CaseInsensitive) == 0);
+		button->setProperty("effectTypeFilter", searchString);
+		button->setFixedSize(buttonWidth, 44);
 		button->setFocusPolicy(Qt::NoFocus);
+		m_typeButtonGroup->addButton(button);
 		leftSectionLayout->addWidget(button);
 
 		connect(button, &QPushButton::clicked, this, [this, searchString] {
@@ -188,8 +203,66 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 	setModal(true);
 	installEventFilter(this);
 
+	if (!initialTypeFilter.isEmpty())
+	{
+		m_model.setEffectTypeFilter(initialTypeFilter);
+	}
 	updateSelection();
 	show();
+}
+
+
+void EffectSelectDialog::setTypeFilter(const QString& type)
+{
+	m_model.setEffectTypeFilter(type);
+	if (m_typeButtonGroup)
+	{
+		for (auto* btn : m_typeButtonGroup->buttons())
+		{
+			if (btn->property("effectTypeFilter").toString().compare(type, Qt::CaseInsensitive) == 0)
+			{
+				btn->setChecked(true);
+				break;
+			}
+		}
+	}
+	updateSelection();
+}
+
+
+void EffectSelectDialog::setQuery(const QString& query)
+{
+	m_filterEdit->setText(query);
+	updateSelection();
+}
+
+
+int EffectSelectDialog::visibleCount() const
+{
+	return m_model.rowCount();
+}
+
+
+QString EffectSelectDialog::visibleName(int row) const
+{
+	return m_model.data(m_model.index(row, 0), Qt::DisplayRole).toString();
+}
+
+
+QString EffectSelectDialog::visibleType(int row) const
+{
+	return m_model.data(m_model.index(row, 1), Qt::DisplayRole).toString();
+}
+
+
+void EffectSelectDialog::acceptRow(int row)
+{
+	if (row < 0 || row >= m_model.rowCount()) { return; }
+	const QModelIndex idx = m_model.index(row, 0);
+	m_pluginList->selectionModel()->setCurrentIndex(idx,
+		QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+	rowChanged(idx, QModelIndex());
+	acceptSelection();
 }
 
 
