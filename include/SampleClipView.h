@@ -77,12 +77,15 @@ protected:
 private:
 	//! The draggable handles on top of the clip
 	enum class Handle { None, FadeIn, FadeOut, Gain };
+	//! Which clip edge is being dragged during Shift-resampling
+	enum class StretchEdge { None, Left, Right };
 
 	float pixelsPerTick() const;
 	QPointF handlePos(Handle handle) const;
 	Handle handleAt(const QPoint& pos);
 	void showHandleValue(Handle handle);
 	void updateStretchBubble();
+	void startSampleDrag();
 	void paintFades(QPainter& p, int xOffset);
 
 	Handle m_dragHandle = Handle::None;
@@ -91,10 +94,16 @@ private:
 	int m_dragStartY = 0;
 	float m_dragStartGainDb = 0.f;
 
-	bool m_stretching = false;
+	StretchEdge m_stretchEdge = StretchEdge::None;
+	TimePos m_stretchAnchorPos = 0;
 	tick_t m_stretchStartLength = 0;
 	tick_t m_stretchTargetLength = 0;
+	TimePos m_stretchTargetStart = 0;
+	int m_stretchGrabOffsetX = 0;
 	TextFloat* m_stretchHint = nullptr;
+
+	bool m_sampleDragPending = false;
+	QPoint m_sampleDragStartPos;
 
 	SampleClip * m_clip;
 	SampleThumbnail m_sampleThumbnail;

@@ -56,6 +56,7 @@ public:
 	void loadSettings(const QDomElement& elem) override;
 
 	void loadFile( const QString & _file ) override;
+	bool loadSampleBuffer(std::shared_ptr<const SampleBuffer> buffer, const QString& name = {}) override;
 
 	QString nodeName() const override;
 

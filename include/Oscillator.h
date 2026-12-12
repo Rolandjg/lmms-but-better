@@ -90,6 +90,8 @@ public:
 	}
 
 	static void waveTableInit();
+	static void waveTableInitAsync();
+	static void ensureWaveTablesInitialized();
 	static void destroyFFTPlans();
 	static std::unique_ptr<OscillatorConstants::waveform_t> generateAntiAliasUserWaveTable(const SampleBuffer* sampleBuffer);
 

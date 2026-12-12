@@ -2158,7 +2158,10 @@ void DataFile::loadData( const QByteArray & _data, const QString & _sourceFile )
 		ProjectVersion createdWith = root.attribute("creatorversion");
 		ProjectVersion openedWith = LMMS_VERSION;
 
-		if (createdWith.setCompareType(ProjectVersion::CompareType::Minor)
+		const bool isFactoryTemplate = _sourceFile.startsWith(
+			ConfigManager::inst()->factoryProjectsDir() + "templates/");
+		if (!isFactoryTemplate
+		 && createdWith.setCompareType(ProjectVersion::CompareType::Minor)
 		 !=  openedWith.setCompareType(ProjectVersion::CompareType::Minor)
 		 && gui::getGUI() != nullptr && root.attribute("type") == "song"
 		){

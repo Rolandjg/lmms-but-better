@@ -24,6 +24,8 @@
 
 
 #include "Engine.h"
+#include <atomic>
+#include <mutex>
 #include "AudioEngine.h"
 #include "ConfigManager.h"
 #include "Mixer.h"
@@ -52,6 +54,40 @@ Lv2Manager * Engine::s_lv2Manager = nullptr;
 Ladspa2LMMS * Engine::s_ladspaManager = nullptr;
 void* Engine::s_dndPluginKey = nullptr;
 
+namespace
+{
+std::atomic<bool> s_engineInitialized{false};
+std::mutex s_pluginManagerMutex;
+} // namespace
+
+#ifdef LMMS_HAVE_LV2
+Lv2Manager* Engine::getLv2Manager()
+{
+	if (s_lv2Manager != nullptr) { return s_lv2Manager; }
+	if (!s_engineInitialized.load(std::memory_order_acquire)) { return nullptr; }
+	std::lock_guard<std::mutex> lock(s_pluginManagerMutex);
+	if (s_lv2Manager == nullptr && s_engineInitialized.load(std::memory_order_relaxed))
+	{
+		auto* mgr = new Lv2Manager;
+		mgr->initPlugins();
+		s_lv2Manager = mgr;
+	}
+	return s_lv2Manager;
+}
+#endif
+
+Ladspa2LMMS* Engine::getLADSPAManager()
+{
+	if (s_ladspaManager != nullptr) { return s_ladspaManager; }
+	if (!s_engineInitialized.load(std::memory_order_acquire)) { return nullptr; }
+	std::lock_guard<std::mutex> lock(s_pluginManagerMutex);
+	if (s_ladspaManager == nullptr && s_engineInitialized.load(std::memory_order_relaxed))
+	{
+		s_ladspaManager = new Ladspa2LMMS;
+	}
+	return s_ladspaManager;
+}
+
 
 
 
@@ -59,11 +95,9 @@ void Engine::init( bool renderOnly )
 {
 	Engine *engine = inst();
 
-	emit engine->initProgress(tr("Generating wavetables"));
-	// generate (load from file) bandlimited wavetables
-	BandLimitedWave::generateWaves();
-	//initialize oscillators
-	Oscillator::waveTableInit();
+	// Oscillator wavetables and BandLimitedWave are initialized lazily on first use
+	// (and pre-warmed asynchronously after the main window is shown in GUI mode),
+	// so startup never blocks or contends for CPU on wavetable generation.
 
 	emit engine->initProgress(tr("Initializing data structures"));
 	s_projectJournal = new ProjectJournal;
@@ -72,11 +106,9 @@ void Engine::init( bool renderOnly )
 	s_mixer = new Mixer;
 	s_patternStore = new PatternStore;
 
-#ifdef LMMS_HAVE_LV2
-	s_lv2Manager = new Lv2Manager;
-	s_lv2Manager->initPlugins();
-#endif
-	s_ladspaManager = new Ladspa2LMMS;
+	// LADSPA and LV2 managers are initialized lazily on first access in
+	// getLADSPAManager() / getLv2Manager() so startup never dlopens unused plugins.
+	s_engineInitialized.store(true, std::memory_order_release);
 
 	s_projectJournal->setJournalling( true );
 
@@ -94,6 +126,7 @@ void Engine::init( bool renderOnly )
 
 void Engine::destroy()
 {
+	s_engineInitialized.store(false, std::memory_order_release);
 	s_projectJournal->stopAllJournalling();
 	s_audioEngine->stopProcessing();
 

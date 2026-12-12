@@ -25,12 +25,18 @@
 #ifndef LMMS_GUI_GUI_APPLICATION_H
 #define LMMS_GUI_GUI_APPLICATION_H
 
+#include <memory>
+
+#include <QDomDocument>
+#include <QDomElement>
+#include <QElapsedTimer>
 #include <QObject>
 
 #include "lmms_export.h"
 #include "lmmsconfig.h"
 
 class QLabel;
+class QSplashScreen;
 class QSocketNotifier;
 
 namespace lmms::gui
@@ -75,14 +81,29 @@ public:
 	MixerView* mixerView() { return m_mixerView; }
 	SongEditorWindow* songEditor() { return m_songEditor; }
 	PatternEditorWindow* patternEditor() { return m_patternEditor; }
-	PianoRollWindow* pianoRoll() { return m_pianoRoll; }
-	ProjectNotes* getProjectNotes() { return m_projectNotes; }
-	MicrotunerConfig* getMicrotunerConfig() { return m_microtunerConfig; }
-	AutomationEditorWindow* automationEditor() { return m_automationEditor; }
+	PianoRollWindow* pianoRoll();
+	PianoRollWindow* pianoRollIfCreated() const { return m_pianoRoll; }
+	ProjectNotes* getProjectNotes();
+	ProjectNotes* projectNotesIfCreated() const { return m_projectNotes; }
+	MicrotunerConfig* getMicrotunerConfig();
+	AutomationEditorWindow* automationEditor();
+	AutomationEditorWindow* automationEditorIfCreated() const { return m_automationEditor; }
 	ControllerRackView* getControllerRackView() { return m_controllerRackView; }
+
+	void setPendingPianoRollState(const QDomElement& el);
+	void setPendingAutomationEditorState(const QDomElement& el);
+	void setPendingProjectNotesState(const QDomElement& el);
+	QDomElement pendingPianoRollState() const { return m_pendingPianoRoll.documentElement(); }
+	QDomElement pendingAutomationEditorState() const { return m_pendingAutomationEditor.documentElement(); }
+	QDomElement pendingProjectNotesState() const { return m_pendingProjectNotes.documentElement(); }
+	void clearPendingEditorStates();
 
 	//! File descriptors for unix socketpair, used to receive SIGINT
 	static inline int s_sigintFd[2];
+
+signals:
+	void currentMidiClipChanged();
+	void currentAutomationClipChanged();
 
 public slots:
 	void displayInitProgress(const QString &msg);
@@ -94,17 +115,24 @@ private slots:
 private:
 	static GuiApplication* s_instance;
 
-	MainWindow* m_mainWindow;
-	MixerView* m_mixerView;
-	SongEditorWindow* m_songEditor;
-	AutomationEditorWindow* m_automationEditor;
-	PatternEditorWindow* m_patternEditor;
-	PianoRollWindow* m_pianoRoll;
-	ProjectNotes* m_projectNotes;
-	MicrotunerConfig* m_microtunerConfig;
-	ControllerRackView* m_controllerRackView;
-	QLabel* m_loadingProgressLabel;
-	QSocketNotifier* m_sigintNotifier;
+	MainWindow* m_mainWindow = nullptr;
+	MixerView* m_mixerView = nullptr;
+	SongEditorWindow* m_songEditor = nullptr;
+	AutomationEditorWindow* m_automationEditor = nullptr;
+	PatternEditorWindow* m_patternEditor = nullptr;
+	PianoRollWindow* m_pianoRoll = nullptr;
+	ProjectNotes* m_projectNotes = nullptr;
+	MicrotunerConfig* m_microtunerConfig = nullptr;
+	ControllerRackView* m_controllerRackView = nullptr;
+	QDomDocument m_pendingPianoRoll;
+	QDomDocument m_pendingAutomationEditor;
+	QDomDocument m_pendingProjectNotes;
+	std::unique_ptr<QSplashScreen> m_splashScreen;
+	QLabel* m_loadingProgressLabel = nullptr;
+	QElapsedTimer m_initTimer;
+	qint64 m_lastSplashUpdateMs = -1;
+	bool m_initializing = false;
+	QSocketNotifier* m_sigintNotifier = nullptr;
 };
 
 // Short-hand function

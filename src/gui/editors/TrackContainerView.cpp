@@ -40,6 +40,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "PatternTrack.h"
+#include "SampleClip.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackView.h"
@@ -354,7 +355,7 @@ void TrackContainerView::clearAllTracks()
 void TrackContainerView::dragEnterEvent( QDragEnterEvent * _dee )
 {
 	StringPairDrag::processDragEnterEvent( _dee,
-		QString( "presetfile,pluginpresetfile,samplefile,instrument,"
+		QString( "presetfile,pluginpresetfile,samplefile,sampleclip_data,instrument,"
 				"importedproject,soundfontfile,patchfile,vstpluginfile,projectfile,"
 				"track_%1,track_%2" ).
 						arg( static_cast<int>(Track::Type::Instrument) ).
@@ -394,9 +395,25 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 		PluginFactory::PluginInfoAndKey piakn =
 			getPluginFactory()->pluginSupportingExtension(FileItem::extension(value));
 		Instrument * i = it->loadInstrument(piakn.info.name(), &piakn.key);
-		i->loadFile( value );
+		if (i) { i->loadFile( value ); }
 		//it->toggledInstrumentTrackButton( true );
 		_de->accept();
+	}
+	else if (type == "sampleclip_data")
+	{
+		QString name;
+		if (auto buffer = SampleClip::decodeSampleDragData(value, &name); buffer && !buffer->empty())
+		{
+			auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, m_tc));
+			if (it)
+			{
+				if (Instrument* i = it->loadInstrument(QStringLiteral("audiofileprocessor")))
+				{
+					i->loadSampleBuffer(std::move(buffer), name);
+				}
+			}
+			_de->accept();
+		}
 	}
 	else if( type == "presetfile" )
 	{

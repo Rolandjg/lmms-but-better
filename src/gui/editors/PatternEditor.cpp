@@ -307,6 +307,8 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 
 	// Pattern selector
 	DropToolBar* patternSelectionToolBar = addDropToolBarToTop(tr("Pattern selector"));
+	connect(patternSelectionToolBar, SIGNAL(dragEntered(QDragEnterEvent*)), m_editor, SLOT(dragEnterEvent(QDragEnterEvent*)));
+	connect(patternSelectionToolBar, SIGNAL(dropped(QDropEvent*)), m_editor, SLOT(dropEvent(QDropEvent*)));
 
 	m_patternComboBox = new ComboBox(m_toolBar);
 	m_patternComboBox->setFixedSize(200, ComboBox::DEFAULT_HEIGHT);
@@ -335,6 +337,8 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 
 	// Track actions
 	DropToolBar *trackAndStepActionsToolBar = addDropToolBarToTop(tr("Track and step actions"));
+	connect(trackAndStepActionsToolBar, SIGNAL(dragEntered(QDragEnterEvent*)), m_editor, SLOT(dragEnterEvent(QDragEnterEvent*)));
+	connect(trackAndStepActionsToolBar, SIGNAL(dropped(QDropEvent*)), m_editor, SLOT(dropEvent(QDropEvent*)));
 
 
 	trackAndStepActionsToolBar->addAction(embed::getIcon("add_pattern_track"), tr("New pattern"),

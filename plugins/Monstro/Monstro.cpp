@@ -978,6 +978,7 @@ MonstroInstrument::MonstroInstrument( InstrumentTrack * _instrument_track ) :
 		m_sub3lfo2( 0.0f, -1.0f, 1.0f, 0.001f, this, tr( "Osc 3 - Sub LFO 2" ) )
 
 {
+	BandLimitedWave::generateWaves();
 
 // setup waveboxes
 	setwavemodel( m_osc2Wave )

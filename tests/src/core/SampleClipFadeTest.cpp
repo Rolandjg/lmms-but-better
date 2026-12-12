@@ -103,6 +103,39 @@ private slots:
 		QVERIFY(std::abs(at(48) / full - std::sqrt(0.5f)) < 0.05f);
 		QVERIFY(std::abs(at(120) / full - 1.f) < 0.01f);
 	}
+
+	void dragDataRoundTrip()
+	{
+		using namespace lmms;
+		SampleTrack track(Engine::getSong());
+		auto clip = new SampleClip(&track);
+		const auto rate = Engine::audioEngine()->outputSampleRate();
+		const auto framesPerTick = Engine::framesPerTick(rate);
+		const auto totalFrames = static_cast<std::size_t>(std::lround(48 * framesPerTick));
+		std::vector<SampleFrame> frames(totalFrames);
+		for (std::size_t i = 0; i < totalFrames; ++i)
+		{
+			const float v = static_cast<float>(i) / static_cast<float>(totalFrames);
+			frames[i] = SampleFrame{v, -v};
+		}
+		clip->setSampleBuffer(std::make_shared<SampleBuffer>(std::move(frames), rate));
+		clip->setName("MyReversedHit");
+		clip->sample().setReversed(true);
+		clip->setGain(0.5f);
+		QVERIFY(!clip->isUnmodifiedFile());
+
+		const QString payload = clip->encodeSampleDragData();
+		QVERIFY(!payload.isEmpty());
+
+		QString decodedName;
+		const auto decoded = SampleClip::decodeSampleDragData(payload, &decodedName);
+		QCOMPARE(decodedName, QStringLiteral("MyReversedHit"));
+		QCOMPARE(decoded->sampleRate(), rate);
+		QCOMPARE(decoded->size(), totalFrames);
+		// Reversed + 0.5 gain: first sample should be ~0.5, last sample should be ~0.0
+		QVERIFY(decoded->data()[0].left() > 0.49f);
+		QVERIFY(std::abs(decoded->data()[totalFrames - 1].left()) < 0.01f);
+	}
 };
 
 QTEST_GUILESS_MAIN(SampleClipFadeTest)

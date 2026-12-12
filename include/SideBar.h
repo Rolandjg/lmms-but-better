@@ -25,8 +25,12 @@
 #ifndef LMMS_GUI_SIDE_BAR_H
 #define LMMS_GUI_SIDE_BAR_H
 
+#include <functional>
+
 #include <QMap>
 #include <QButtonGroup>
+#include <QPixmap>
+#include <QString>
 #include <QToolBar>
 
 class QToolButton;
@@ -45,6 +49,7 @@ public:
 	~SideBar() override = default;
 
 	void appendTab( SideBarWidget * _sbw );
+	void appendTab( const QString& title, const QPixmap& icon, std::function<SideBarWidget*()> factory );
 
 
 private slots:
@@ -55,6 +60,7 @@ private:
 	QButtonGroup m_btnGroup;
 	using ButtonMap = QMap<QToolButton*, QWidget*>;
 	ButtonMap m_widgets;
+	QMap<QToolButton*, std::function<SideBarWidget*()>> m_factories;
 
 } ;
 

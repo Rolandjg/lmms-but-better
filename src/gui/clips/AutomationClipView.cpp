@@ -74,8 +74,8 @@ AutomationClipView::AutomationClipView( AutomationClip * _clip,
 {
 	connect( m_clip, SIGNAL(dataChanged()),
 			this, SLOT(update()));
-	connect( getGUI()->automationEditor(), SIGNAL(currentClipChanged()),
-			this, SLOT(update()));
+	connect( getGUI(), &GuiApplication::currentAutomationClipChanged,
+			this, qOverload<>(&AutomationClipView::update));
 
 	setToolTip(m_clip->name());
 	setStyle( QApplication::style() );
@@ -137,9 +137,9 @@ void AutomationClipView::disconnectObject( QAction * _a )
 		update();
 
 		//If automation editor is opened, update its display after disconnection
-		if( getGUI()->automationEditor() )
+		if( auto* ae = getGUI()->automationEditorIfCreated() )
 		{
-			getGUI()->automationEditor()->m_editor->updateAfterClipChange();
+			ae->m_editor->updateAfterClipChange();
 		}
 
 		//if there is no more connection connected to the AutomationClip
@@ -650,7 +650,8 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	QLinearGradient lingrad( 0, 0, 0, height() );
 	QColor c = getColorForDisplay( painter.background().color() );
 	bool muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
-	bool current = getGUI()->automationEditor()->currentClip() == m_clip;
+	auto* ae = getGUI()->automationEditorIfCreated();
+	bool current = ae && ae->currentClip() == m_clip;
 
 	lingrad.setColorAt( 1, c.darker( 300 ) );
 	lingrad.setColorAt( 0, c );
@@ -847,10 +848,10 @@ void AutomationClipView::dropEvent( QDropEvent * _de )
 		}
 		update();
 
-		if( getGUI()->automationEditor() &&
-			getGUI()->automationEditor()->currentClip() == m_clip )
+		if( auto* ae = getGUI()->automationEditorIfCreated();
+			ae && ae->currentClip() == m_clip )
 		{
-			getGUI()->automationEditor()->setCurrentClip( m_clip );
+			ae->setCurrentClip( m_clip );
 		}
 	}
 	else

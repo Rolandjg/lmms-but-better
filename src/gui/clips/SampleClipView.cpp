@@ -173,7 +173,7 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 void SampleClipView::dragEnterEvent( QDragEnterEvent * _dee )
 {
 	if( StringPairDrag::processDragEnterEvent( _dee,
-					"samplefile,sampledata" ) == false )
+					"samplefile,sampledata,sampleclip_data" ) == false )
 	{
 		ClipView::dragEnterEvent( _dee );
 	}
@@ -197,6 +197,19 @@ void SampleClipView::dropEvent( QDropEvent * _de )
 		m_clip->updateLength();
 		update();
 		_de->accept();
+	}
+	else if( StringPairDrag::decodeKey( _de ) == "sampleclip_data" )
+	{
+		QString name;
+		if (auto buffer = SampleClip::decodeSampleDragData(StringPairDrag::decodeValue(_de), &name);
+			buffer && !buffer->empty())
+		{
+			m_clip->setSampleBuffer(std::move(buffer));
+			if (!name.isEmpty()) { m_clip->setName(name); }
+			m_clip->updateLength();
+			update();
+			_de->accept();
+		}
 	}
 	else
 	{
@@ -416,6 +429,29 @@ void SampleClipView::updateStretchBubble()
 
 
 
+void SampleClipView::startSampleDrag()
+{
+	const QPixmap thumbnail = grab().scaled(
+		128, 128,
+		Qt::KeepAspectRatio,
+		Qt::SmoothTransformation);
+
+	if (m_clip->isUnmodifiedFile())
+	{
+		new StringPairDrag(QStringLiteral("samplefile"), m_clip->sampleFile(), thumbnail, this);
+		return;
+	}
+
+	const QString payload = m_clip->encodeSampleDragData();
+	if (!payload.isEmpty())
+	{
+		new StringPairDrag(QStringLiteral("sampleclip_data"), payload, thumbnail, this);
+	}
+}
+
+
+
+
 void SampleClipView::mousePressEvent( QMouseEvent * _me )
 {
 	if (_me->button() == Qt::LeftButton
@@ -425,22 +461,37 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 		&& !isSelected()
 		&& !m_trackView->trackContainerView()->knifeMode()
 		&& m_clip->m_sample.sampleSize() > 0
-		&& m_clip->length() > 0
-		&& _me->pos().x() >= width() - resizeGripWidth())
+		&& m_clip->length() > 0)
 	{
-		getGUI()->songEditor()->m_editor->selectAllClips(false);
-		m_stretching = true;
-		m_stretchStartLength = m_clip->length();
-		m_stretchTargetLength = m_stretchStartLength;
-		setCursor(Qt::SizeHorCursor);
-		updateStretchBubble();
-		delete m_stretchHint;
-		m_stretchHint = TextFloat::displayMessage(
-			tr("Hint"),
-			tr("Hold <%1> for unquantized resampling.").arg(UI_ALT_KEY),
-			embed::getIconPixmap("hint"),
-			0);
-		return;
+		StretchEdge edge = StretchEdge::None;
+		if (_me->pos().x() >= width() - resizeGripWidth())
+		{
+			edge = StretchEdge::Right;
+		}
+		else if (_me->pos().x() < resizeGripWidth())
+		{
+			edge = StretchEdge::Left;
+		}
+
+		if (edge != StretchEdge::None)
+		{
+			getGUI()->songEditor()->m_editor->selectAllClips(false);
+			m_stretchEdge = edge;
+			m_stretchStartLength = m_clip->length();
+			m_stretchTargetLength = m_stretchStartLength;
+			m_stretchTargetStart = m_clip->startPosition();
+			m_stretchAnchorPos = (edge == StretchEdge::Left) ? m_clip->endPosition() : m_clip->startPosition();
+			m_stretchGrabOffsetX = _me->pos().x();
+			setCursor(Qt::SizeHorCursor);
+			updateStretchBubble();
+			delete m_stretchHint;
+			m_stretchHint = TextFloat::displayMessage(
+				tr("Hint"),
+				tr("Hold <%1> for unquantized resampling.").arg(UI_ALT_KEY),
+				embed::getIconPixmap("hint"),
+				0);
+			return;
+		}
 	}
 
 	if (_me->button() == Qt::LeftButton && !(_me->modifiers() & (Qt::ControlModifier | Qt::AltModifier)))
@@ -457,11 +508,16 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 		}
 	}
 
-	if( _me->button() == Qt::LeftButton &&
-		_me->modifiers() & Qt::ControlModifier &&
-		_me->modifiers() & Qt::ShiftModifier )
+	if (_me->button() == Qt::LeftButton
+		&& (_me->modifiers() & Qt::ControlModifier)
+		&& (_me->modifiers() & Qt::ShiftModifier))
 	{
-		m_clip->toggleRecord();
+		if (m_clip->m_sample.sampleSize() > 0 || !m_clip->sampleFile().isEmpty())
+		{
+			m_sampleDragPending = true;
+			m_sampleDragStartPos = _me->pos();
+		}
+		return;
 	}
 	else
 	{
@@ -482,26 +538,73 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 
 void SampleClipView::mouseMoveEvent(QMouseEvent* me)
 {
-	if (m_stretching)
+	if (m_sampleDragPending)
+	{
+		if ((me->pos() - m_sampleDragStartPos).manhattanLength() >= QApplication::startDragDistance())
+		{
+			m_sampleDragPending = false;
+			startSampleDrag();
+		}
+		return;
+	}
+
+	if (m_stretchEdge != StretchEdge::None)
 	{
 		const float ppb = pixelsPerBar();
-		const tick_t rawLength = static_cast<tick_t>(me->pos().x() * TimePos::ticksPerBar() / ppb);
-		if (me->modifiers() & Qt::AltModifier)
+		const int ticksPerBar = TimePos::ticksPerBar();
+
+		if (m_stretchEdge == StretchEdge::Right)
 		{
-			m_stretchTargetLength = std::max<tick_t>(1, rawLength);
+			const tick_t rawLength = static_cast<tick_t>(me->pos().x() * ticksPerBar / ppb);
+			if (me->modifiers() & Qt::AltModifier)
+			{
+				m_stretchTargetLength = std::max<tick_t>(1, rawLength);
+			}
+			else
+			{
+				const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+				const TimePos snapLength(static_cast<int>(snapSize * ticksPerBar));
+				const TimePos start = m_stretchAnchorPos;
+				const TimePos end = TimePos(start + rawLength).quantize(snapSize);
+				TimePos minEnd = start.quantize(snapSize);
+				if (minEnd <= start) { minEnd += snapLength; }
+				m_stretchTargetLength = std::max<tick_t>(minEnd - start, end - start);
+			}
+			m_stretchTargetStart = m_stretchAnchorPos;
+			setFixedWidth(std::max(static_cast<int>(m_stretchTargetLength * ppb / ticksPerBar + 1), 3));
 		}
 		else
 		{
-			const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
-			const TimePos snapLength(static_cast<int>(snapSize * TimePos::ticksPerBar()));
-			const TimePos start = m_clip->startPosition();
-			const TimePos end = TimePos(start + rawLength).quantize(snapSize);
-			TimePos minEnd = start.quantize(snapSize);
-			if (minEnd <= start) { minEnd += snapLength; }
-			m_stretchTargetLength = std::max<tick_t>(minEnd - start, end - start);
+			const int parentX = mapToParent(me->pos()).x() - m_stretchGrabOffsetX;
+			const TimePos currentPos = m_trackView->trackContainerView()->currentPosition();
+			const tick_t rawStart = std::max<tick_t>(0,
+				currentPos.getTicks() + static_cast<tick_t>(parentX * ticksPerBar / ppb));
+			TimePos newStart(rawStart);
+			const TimePos endPos = m_stretchAnchorPos;
+
+			if (me->modifiers() & Qt::AltModifier)
+			{
+				newStart = TimePos(std::min<tick_t>(endPos.getTicks() - 1, newStart.getTicks()));
+			}
+			else
+			{
+				const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+				const TimePos snapLength(static_cast<int>(snapSize * ticksPerBar));
+				TimePos maxStart = endPos.quantize(snapSize);
+				if (maxStart >= endPos) { maxStart -= snapLength; }
+				if (maxStart < 0) { maxStart = TimePos(0); }
+				newStart = TimePos(std::clamp<tick_t>(newStart.quantize(snapSize).getTicks(), 0, maxStart.getTicks()));
+			}
+
+			m_stretchTargetStart = newStart;
+			m_stretchTargetLength = std::max<tick_t>(1, endPos.getTicks() - newStart.getTicks());
+
+			const int newX = static_cast<int>((m_stretchTargetStart - currentPos) * ppb / ticksPerBar);
+			const int newW = std::max(static_cast<int>(m_stretchTargetLength * ppb / ticksPerBar + 1), 3);
+			move(newX, y());
+			setFixedWidth(newW);
 		}
 
-		setFixedWidth(std::max(static_cast<int>(m_stretchTargetLength * ppb / TimePos::ticksPerBar() + 1), 3));
 		m_trackView->trackContainerView()->update();
 		update();
 		updateStretchBubble();
@@ -580,9 +683,16 @@ void SampleClipView::leaveEvent(QEvent* e)
 
 void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 {
-	if (m_stretching)
+	if (m_sampleDragPending)
 	{
-		m_stretching = false;
+		m_sampleDragPending = false;
+		return;
+	}
+
+	if (m_stretchEdge != StretchEdge::None)
+	{
+		const StretchEdge edge = m_stretchEdge;
+		m_stretchEdge = StretchEdge::None;
 		textFloat()->hide();
 		delete m_stretchHint;
 		m_stretchHint = nullptr;
@@ -601,9 +711,16 @@ void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 			m_clip->resample(factor, preservePitch, [&progress](float done) {
 				progress.setValue(static_cast<int>(done * progress.maximum()));
 			});
+			if (edge == StretchEdge::Left)
+			{
+				const tick_t anchoredStart = std::max<tick_t>(0,
+					m_stretchAnchorPos.getTicks() - m_clip->length().getTicks());
+				m_clip->movePosition(TimePos(anchoredStart));
+			}
 			progress.reset();
 		}
 
+		updatePosition();
 		updateLength();
 		update();
 		return;
@@ -751,7 +868,7 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	float ticksPerBar = DefaultTicksPerBar * nom / den;
 	float offsetStart = m_clip->startTimeOffset() / ticksPerBar * pixelsPerBar();
 	float sampleLength = m_clip->sampleLength() * ppb / ticksPerBar;
-	if (m_stretching && m_stretchStartLength > 0)
+	if (m_stretchEdge != StretchEdge::None && m_stretchStartLength > 0)
 	{
 		const float scale = static_cast<float>(m_stretchTargetLength) / m_stretchStartLength;
 		offsetStart *= scale;

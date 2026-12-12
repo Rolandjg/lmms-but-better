@@ -25,6 +25,7 @@
 #ifndef LMMS_VST3_MANAGER_H
 #define LMMS_VST3_MANAGER_H
 
+#include <QHash>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -76,13 +77,27 @@ public:
 	void rescan();
 
 private:
+	struct CachedModule
+	{
+		QString binaryPath;
+		qint64 mtimeMs = 0;
+		qint64 size = 0;
+		std::vector<Vst3ClassInfo> classes;
+	};
+
 	Vst3Manager() = default;
+	void loadCacheIfNeeded();
+	void saveCache() const;
 	void scanIfNeeded();
-	void scanModule(const QString& path);
+	void scanModule(const QString& path, bool saveCacheImmediately = true);
+	bool tryLoadFromCache(const QString& canonical, const QString& binary, qint64 mtimeMs, qint64 size);
 
 	std::recursive_mutex m_mutex;
 	bool m_scanned = false;
+	bool m_cacheLoaded = false;
+	bool m_cacheDirty = false;
 	QSet<QString> m_attemptedModules;
+	QHash<QString, CachedModule> m_diskCache;
 	std::vector<Vst3ClassInfo> m_classes;
 };
 

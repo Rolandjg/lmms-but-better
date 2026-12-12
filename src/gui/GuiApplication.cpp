@@ -113,7 +113,7 @@ GuiApplication::GuiApplication()
 	auto lmmsstyle = new LmmsStyle();
 	QApplication::setStyle(lmmsstyle);
 
-	auto lmmspal = new LmmsPalette(nullptr, lmmsstyle);
+	auto lmmspal = std::make_unique<LmmsPalette>(nullptr, lmmsstyle);
 	auto lpal = new QPalette(lmmspal->palette());
 
 	QApplication::setPalette( *lpal );
@@ -125,30 +125,11 @@ GuiApplication::GuiApplication()
 	QApplication::setAttribute(Qt::AA_DontShowIconsInMenus, true);
 #endif
 
-	// Show splash screen
-	QSplashScreen splashScreen( embed::getIconPixmap( "splash" ) );
-	splashScreen.setFixedSize(embed::logicalSize(splashScreen.pixmap()));
-	splashScreen.show();
-
-	QHBoxLayout layout;
-	layout.setAlignment(Qt::AlignBottom);
-	splashScreen.setLayout(&layout);
-
-	// Create a left-aligned label for loading progress 
-	// & a right-aligned label for version info
-	QLabel loadingProgressLabel;
-	m_loadingProgressLabel = &loadingProgressLabel;
-	QLabel versionLabel(MainWindow::tr( "Version %1" ).arg( LMMS_VERSION ));
-
-	loadingProgressLabel.setAlignment(Qt::AlignLeft);
-	versionLabel.setAlignment(Qt::AlignRight);
-
-	layout.addWidget(&loadingProgressLabel);
-	layout.addWidget(&versionLabel);
-
-	// may have long gaps between future frames, so force update now
-	splashScreen.update();
-	qApp->processEvents();
+	// Defer creating the splash screen until startup actually takes long enough
+	// to warrant progress feedback, avoiding splash flicker and Qt's 1000ms
+	// waitForWindowExposed() stall when finishing on a not-yet-shown MainWindow.
+	m_initTimer.start();
+	m_initializing = true;
 
 	connect(Engine::inst(), SIGNAL(initProgress(const QString&)), 
 		this, SLOT(displayInitProgress(const QString&)));
@@ -177,30 +158,22 @@ GuiApplication::GuiApplication()
 	m_controllerRackView = new ControllerRackView;
 	connect(m_controllerRackView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 
-	displayInitProgress(tr("Preparing project notes"));
-	m_projectNotes = new ProjectNotes;
-	connect(m_projectNotes, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
-
-	displayInitProgress(tr("Preparing microtuner"));
-	m_microtunerConfig = new MicrotunerConfig;
-	connect(m_microtunerConfig, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+	// ProjectNotes, MicrotunerConfig, PianoRollWindow, and AutomationEditorWindow
+	// start hidden and are constructed lazily on first use.
 
 	displayInitProgress(tr("Preparing pattern editor"));
 	m_patternEditor = new PatternEditorWindow(Engine::patternStore());
 	connect(m_patternEditor, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 
-	displayInitProgress(tr("Preparing piano roll"));
-	m_pianoRoll = new PianoRollWindow();
-	connect(m_pianoRoll, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
-
-	displayInitProgress(tr("Preparing automation editor"));
-	m_automationEditor = new AutomationEditorWindow;
-	connect(m_automationEditor, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
-
-	splashScreen.finish(m_mainWindow);
-	m_mainWindow->finalize();
-
+	m_initializing = false;
+	if (m_splashScreen)
+	{
+		m_splashScreen->close();
+		m_splashScreen.reset();
+	}
 	m_loadingProgressLabel = nullptr;
+
+	m_mainWindow->finalize();
 }
 
 GuiApplication::~GuiApplication()
@@ -209,14 +182,156 @@ GuiApplication::~GuiApplication()
 }
 
 
+ProjectNotes* GuiApplication::getProjectNotes()
+{
+	if (!m_projectNotes && m_mainWindow)
+	{
+		m_projectNotes = new ProjectNotes;
+		connect(m_projectNotes, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+		if (auto* sub = m_projectNotes->parentWidget())
+		{
+			connect(sub, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)),
+				m_mainWindow, SLOT(resetWindowTitle()));
+		}
+		if (!m_pendingProjectNotes.isNull())
+		{
+			m_projectNotes->SerializingObject::restoreState(m_pendingProjectNotes.documentElement());
+			m_pendingProjectNotes.clear();
+		}
+	}
+	return m_projectNotes;
+}
+
+
+MicrotunerConfig* GuiApplication::getMicrotunerConfig()
+{
+	if (!m_microtunerConfig && m_mainWindow)
+	{
+		m_microtunerConfig = new MicrotunerConfig;
+		connect(m_microtunerConfig, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+		if (auto* sub = m_microtunerConfig->parentWidget())
+		{
+			connect(sub, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)),
+				m_mainWindow, SLOT(resetWindowTitle()));
+		}
+	}
+	return m_microtunerConfig;
+}
+
+
+PianoRollWindow* GuiApplication::pianoRoll()
+{
+	if (!m_pianoRoll && m_mainWindow)
+	{
+		m_pianoRoll = new PianoRollWindow();
+		connect(m_pianoRoll, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+		connect(m_pianoRoll, &PianoRollWindow::currentMidiClipChanged,
+			this, &GuiApplication::currentMidiClipChanged);
+		m_mainWindow->addWindowedWidget(m_pianoRoll);
+		if (auto* sub = m_pianoRoll->parentWidget())
+		{
+			sub->move(5, 5);
+			sub->hide();
+			connect(sub, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)),
+				m_mainWindow, SLOT(resetWindowTitle()));
+		}
+		if (!m_pendingPianoRoll.isNull())
+		{
+			m_pianoRoll->restoreState(m_pendingPianoRoll.documentElement());
+			m_pendingPianoRoll.clear();
+		}
+	}
+	return m_pianoRoll;
+}
+
+
+AutomationEditorWindow* GuiApplication::automationEditor()
+{
+	if (!m_automationEditor && m_mainWindow)
+	{
+		m_automationEditor = new AutomationEditorWindow;
+		connect(m_automationEditor, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+		connect(m_automationEditor, &AutomationEditorWindow::currentClipChanged,
+			this, &GuiApplication::currentAutomationClipChanged);
+		m_mainWindow->addWindowedWidget(m_automationEditor);
+		if (auto* sub = m_automationEditor->parentWidget())
+		{
+			sub->hide();
+			connect(sub, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)),
+				m_mainWindow, SLOT(resetWindowTitle()));
+		}
+		if (!m_pendingAutomationEditor.isNull())
+		{
+			m_automationEditor->m_editor->restoreState(m_pendingAutomationEditor.documentElement());
+			m_pendingAutomationEditor.clear();
+		}
+	}
+	return m_automationEditor;
+}
+
+
+void GuiApplication::setPendingPianoRollState(const QDomElement& el)
+{
+	m_pendingPianoRoll.clear();
+	m_pendingPianoRoll.appendChild(m_pendingPianoRoll.importNode(el, true));
+}
+
+
+void GuiApplication::setPendingAutomationEditorState(const QDomElement& el)
+{
+	m_pendingAutomationEditor.clear();
+	m_pendingAutomationEditor.appendChild(m_pendingAutomationEditor.importNode(el, true));
+}
+
+
+void GuiApplication::setPendingProjectNotesState(const QDomElement& el)
+{
+	m_pendingProjectNotes.clear();
+	m_pendingProjectNotes.appendChild(m_pendingProjectNotes.importNode(el, true));
+}
+
+
+void GuiApplication::clearPendingEditorStates()
+{
+	m_pendingPianoRoll.clear();
+	m_pendingAutomationEditor.clear();
+	m_pendingProjectNotes.clear();
+}
+
+
 void GuiApplication::displayInitProgress(const QString &msg)
 {
-	Q_ASSERT(m_loadingProgressLabel != nullptr);
-	
+	if (!m_initializing) { return; }
+
+	const qint64 elapsed = m_initTimer.elapsed();
+	if (!m_splashScreen)
+	{
+		if (elapsed < 250) { return; }
+
+		m_splashScreen = std::make_unique<QSplashScreen>(embed::getIconPixmap("splash"));
+		m_splashScreen->setFixedSize(embed::logicalSize(m_splashScreen->pixmap()));
+
+		auto layout = new QHBoxLayout(m_splashScreen.get());
+		layout->setAlignment(Qt::AlignBottom);
+
+		m_loadingProgressLabel = new QLabel(m_splashScreen.get());
+		auto versionLabel = new QLabel(MainWindow::tr("Version %1").arg(LMMS_VERSION), m_splashScreen.get());
+		m_loadingProgressLabel->setAlignment(Qt::AlignLeft);
+		versionLabel->setAlignment(Qt::AlignRight);
+
+		layout->addWidget(m_loadingProgressLabel);
+		layout->addWidget(versionLabel);
+		m_splashScreen->show();
+	}
+
 	m_loadingProgressLabel->setText(msg);
-	// must force a UI update and process events, as there may be long gaps between processEvents() calls during init
-	m_loadingProgressLabel->repaint();
-	qApp->processEvents();
+	if (m_lastSplashUpdateMs < 0 || elapsed - m_lastSplashUpdateMs >= 50)
+	{
+		m_lastSplashUpdateMs = elapsed;
+		// must force a UI update and process events, as there may be long gaps between processEvents() calls during init
+		m_loadingProgressLabel->repaint();
+		qApp->processEvents();
+	}
 }
 
 void GuiApplication::childDestroyed(QObject *obj)

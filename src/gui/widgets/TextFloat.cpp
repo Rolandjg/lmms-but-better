@@ -57,7 +57,9 @@ TextFloat::TextFloat(const QString & title, const QString & text, const QPixmap 
 	titleAndTextWidget->setLayout(titleAndTextLayout);
 
 	m_titleLabel = new QLabel(titleAndTextWidget);
-	m_titleLabel->setStyleSheet("font-weight: bold;");
+	QFont titleFont = m_titleLabel->font();
+	titleFont.setBold(true);
+	m_titleLabel->setFont(titleFont);
 	titleAndTextLayout->addWidget(m_titleLabel);
 
 	m_textLabel = new QLabel(titleAndTextWidget);

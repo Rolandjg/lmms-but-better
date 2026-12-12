@@ -25,6 +25,7 @@
 #include "MainWindow.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 
@@ -136,53 +137,98 @@ MainWindow::MainWindow() :
 	ConfigManager* confMgr = ConfigManager::inst();
 	bool sideBarOnRight = confMgr->value("ui", "sidebaronright").toInt();
 
-	emit initProgress(tr("Preparing plugin browser"));
-	sideBar->appendTab( new PluginBrowser( splitter ) );
-	emit initProgress(tr("Preparing file browsers"));
+	auto placeInSplitter = [splitter, sideBarOnRight](SideBarWidget* widget) -> SideBarWidget*
+	{
+		if (widget && !sideBarOnRight)
+		{
+			splitter->insertWidget(0, widget);
+		}
+		return widget;
+	};
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Favorites, ConfigManager::inst()->favoriteItems().join("*"), FileItem::defaultFilters(), "My Favorites",
-		embed::getIconPixmap("star").transformed(QTransform().rotate(90)), splitter, false, "", ""));
+	// Defer constructing sidebar browser widgets until a tab is actually opened,
+	// avoiding upfront plugin discovery and 6 filesystem scans during boot.
+	const QTransform rotate90 = QTransform().rotate(90);
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.mmp *.mmpz *.xml *.mid *.mpt",
-		tr("My Projects"), embed::getIconPixmap("project_file").transformed(QTransform().rotate(90)), splitter, false,
-		confMgr->userProjectsDir(), confMgr->factoryProjectsDir()));
+	sideBar->appendTab(tr("Instrument Plugins"),
+		embed::getIconPixmap("plugins").transformed(rotate90),
+		[splitter, placeInSplitter]() -> SideBarWidget* {
+			return placeInSplitter(new PluginBrowser(splitter));
+		});
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(), FileItem::defaultFilters(), tr("My Samples"),
-		embed::getIconPixmap("sample_file").transformed(QTransform().rotate(90)), splitter, false,
-		confMgr->userSamplesDir(), confMgr->factorySamplesDir()));
+	sideBar->appendTab(QStringLiteral("My Favorites"),
+		embed::getIconPixmap("star").transformed(rotate90),
+		[splitter, placeInSplitter]() -> SideBarWidget* {
+			return placeInSplitter(new FileBrowser(FileBrowser::Type::Favorites,
+				ConfigManager::inst()->favoriteItems().join("*"), FileItem::defaultFilters(),
+				"My Favorites", embed::getIconPixmap("star").transformed(QTransform().rotate(90)),
+				splitter, false, "", ""));
+		});
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(), "*.xpf *.cs.xml *.xiz *.lv2", tr("My Presets"),
-		embed::getIconPixmap("preset_file").transformed(QTransform().rotate(90)), splitter, false,
-		confMgr->userPresetsDir(), confMgr->factoryPresetsDir()));
+	sideBar->appendTab(tr("My Projects"),
+		embed::getIconPixmap("project_file").transformed(rotate90),
+		[splitter, confMgr, placeInSplitter]() -> SideBarWidget* {
+			return placeInSplitter(new FileBrowser(FileBrowser::Type::Normal,
+				confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(),
+				"*.mmp *.mmpz *.xml *.mid *.mpt", tr("My Projects"),
+				embed::getIconPixmap("project_file").transformed(QTransform().rotate(90)),
+				splitter, false, confMgr->userProjectsDir(), confMgr->factoryProjectsDir()));
+		});
 
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, QDir::homePath(), FileItem::defaultFilters(),
-		tr("My Home"), embed::getIconPixmap("home").transformed(QTransform().rotate(90)), splitter, false));
+	sideBar->appendTab(tr("My Samples"),
+		embed::getIconPixmap("sample_file").transformed(rotate90),
+		[splitter, confMgr, placeInSplitter]() -> SideBarWidget* {
+			return placeInSplitter(new FileBrowser(FileBrowser::Type::Normal,
+				confMgr->userSamplesDir() + "*" + confMgr->factorySamplesDir(),
+				FileItem::defaultFilters(), tr("My Samples"),
+				embed::getIconPixmap("sample_file").transformed(QTransform().rotate(90)),
+				splitter, false, confMgr->userSamplesDir(), confMgr->factorySamplesDir()));
+		});
 
-	QStringList root_paths;
+	sideBar->appendTab(tr("My Presets"),
+		embed::getIconPixmap("preset_file").transformed(rotate90),
+		[splitter, confMgr, placeInSplitter]() -> SideBarWidget* {
+			return placeInSplitter(new FileBrowser(FileBrowser::Type::Normal,
+				confMgr->userPresetsDir() + "*" + confMgr->factoryPresetsDir(),
+				"*.xpf *.cs.xml *.xiz *.lv2", tr("My Presets"),
+				embed::getIconPixmap("preset_file").transformed(QTransform().rotate(90)),
+				splitter, false, confMgr->userPresetsDir(), confMgr->factoryPresetsDir()));
+		});
+
+	sideBar->appendTab(tr("My Home"),
+		embed::getIconPixmap("home").transformed(rotate90),
+		[splitter, placeInSplitter]() -> SideBarWidget* {
+			return placeInSplitter(new FileBrowser(FileBrowser::Type::Normal,
+				QDir::homePath(), FileItem::defaultFilters(), tr("My Home"),
+				embed::getIconPixmap("home").transformed(QTransform().rotate(90)),
+				splitter, false));
+		});
+
 	QString title = tr("Root Directory");
 	bool dirs_as_items = false;
-
 #ifdef LMMS_BUILD_APPLE
-	title = tr( "Volumes" );
-	root_paths += "/Volumes";
+	title = tr("Volumes");
 #elif defined(LMMS_BUILD_WIN32)
-	title = tr( "My Computer" );
+	title = tr("My Computer");
 	dirs_as_items = true;
 #endif
-
-#if ! defined(LMMS_BUILD_APPLE)
-	QFileInfoList drives = QDir::drives();
-	for( const QFileInfo & drive : drives )
-	{
-		root_paths += drive.absolutePath();
-	}
+	sideBar->appendTab(title,
+		embed::getIconPixmap("computer").transformed(rotate90),
+		[splitter, title, dirs_as_items, placeInSplitter]() -> SideBarWidget* {
+			QStringList root_paths;
+#ifdef LMMS_BUILD_APPLE
+			root_paths += "/Volumes";
+#else
+			for (const QFileInfo& drive : QDir::drives())
+			{
+				root_paths += drive.absolutePath();
+			}
 #endif
-
-	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, root_paths.join("*"), FileItem::defaultFilters(), title,
-		embed::getIconPixmap("computer").transformed(QTransform().rotate(90)), splitter, dirs_as_items));
+			return placeInSplitter(new FileBrowser(FileBrowser::Type::Normal,
+				root_paths.join("*"), FileItem::defaultFilters(), title,
+				embed::getIconPixmap("computer").transformed(QTransform().rotate(90)),
+				splitter, dirs_as_items));
+		});
 
 	m_workspace = new MovableQMdiArea(splitter);
 
@@ -284,8 +330,11 @@ MainWindow::~MainWindow()
 {
 	for( PluginView *view : m_tools )
 	{
-		delete view->model();
-		delete view;
+		if (view)
+		{
+			delete view->model();
+			delete view;
+		}
 	}
 	// TODO: Close tools
 	// dependencies are such that the editors must be destroyed BEFORE Song is deletect in Engine::destroy
@@ -294,8 +343,8 @@ MainWindow::~MainWindow()
 	m_audioRecorderWindow = nullptr;
 	delete m_audioRecorder;
 	m_audioRecorder = nullptr;
-	delete getGUI()->automationEditor();
-	delete getGUI()->pianoRoll();
+	delete getGUI()->automationEditorIfCreated();
+	delete getGUI()->pianoRollIfCreated();
 	delete getGUI()->songEditor();
 	// destroy engine which will do further cleanups etc.
 	Engine::destroy();
@@ -427,19 +476,11 @@ void MainWindow::finalize()
 	updateViewMenu();
 
 
-	m_toolsMenu = new QMenu( this );
-	for( const Plugin::Descriptor* desc : getPluginFactory()->descriptors(Plugin::Type::Tool) )
-	{
-		m_toolsMenu->addAction(desc->logo->icon(), desc->displayName);
-		m_tools.push_back( ToolPlugin::instantiate( desc->name, /*this*/nullptr )
-						   ->createView(this) );
-	}
-	if( !m_toolsMenu->isEmpty() )
-	{
-		menuBar()->addMenu( m_toolsMenu )->setText( tr( "&Tools" ) );
-		connect( m_toolsMenu, SIGNAL(triggered(QAction*)),
-					this, SLOT(showTool(QAction*)));
-	}
+	// Populate Tools menu lazily on first open and instantiate each ToolPlugin only when clicked.
+	m_toolsMenu = new QMenu(this);
+	menuBar()->addMenu(m_toolsMenu)->setText(tr("&Tools"));
+	connect(m_toolsMenu, &QMenu::aboutToShow, this, &MainWindow::populateToolsMenu);
+	connect(m_toolsMenu, SIGNAL(triggered(QAction*)), this, SLOT(showTool(QAction*)));
 
 
 	// help-popup-menu
@@ -600,17 +641,12 @@ void MainWindow::finalize()
 		sd.exec();
 	}
 
-	// Add editor subwindows
-	addWindowedWidget(getGUI()->automationEditor());
+	// Add eager editor subwindows (PianoRoll and AutomationEditor are created and added lazily on first use)
 	addWindowedWidget(getGUI()->patternEditor());
-	addWindowedWidget(getGUI()->pianoRoll());
 	addWindowedWidget(getGUI()->songEditor());
 
-	getGUI()->automationEditor()->parentWidget()->hide();
 	getGUI()->patternEditor()->parentWidget()->move(610, 5);
 	getGUI()->patternEditor()->parentWidget()->hide();
-	getGUI()->pianoRoll()->parentWidget()->move(5, 5);
-	getGUI()->pianoRoll()->parentWidget()->hide();
 	getGUI()->songEditor()->parentWidget()->move(5, 5);
 	getGUI()->songEditor()->parentWidget()->show();
 
@@ -653,6 +689,9 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	// wrap the widget in our own *custom* window that patches some errors in QMdiSubWindow
 	auto win = new SubWindow(m_workspace->viewport(), windowFlags);
 	connect(this, &MainWindow::detachAllSubWindows, win, &SubWindow::setDetached);
+	// Register the empty SubWindow in the workspace before attaching w so QMdiArea::addSubWindow
+	// does not re-reparent and re-polish w's entire child widget hierarchy a second time.
+	m_workspace->addSubWindow(win);
 	win->setWidget(w);
 
 	if (w)
@@ -660,16 +699,16 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 		// TODO: somehow make this work on any setWidget
 		connect(w, &QWidget::destroyed, win, &SubWindow::deleteLater);
 
-		if (w->sizeHint().isValid())
+		const QSize hint = w->sizeHint();
+		if (hint.isValid())
 		{
 			auto titleBarHeight = win->titleBarHeight();
 			auto frameWidth = win->frameWidth();
 			QSize delta(2* frameWidth, titleBarHeight + frameWidth);
-			win->resize(delta + w->sizeHint());
+			win->resize(delta + hint);
 		}
 	}
 
-	m_workspace->addSubWindow(win);
 	return win;
 }
 
@@ -1107,10 +1146,15 @@ void MainWindow::refocus()
 	const auto gui = getGUI();
 
 	// Attempt to set the focus on the first of these editors that is not hidden...
-	for (auto editorParent : { gui->songEditor()->parentWidget(), gui->patternEditor()->parentWidget(),
-		gui->pianoRoll()->parentWidget(), gui->automationEditor()->parentWidget() })
+	const std::array<QWidget*, 4> editorParents = {
+		gui->songEditor() ? gui->songEditor()->parentWidget() : nullptr,
+		gui->patternEditor() ? gui->patternEditor()->parentWidget() : nullptr,
+		gui->pianoRollIfCreated() ? gui->pianoRollIfCreated()->parentWidget() : nullptr,
+		gui->automationEditorIfCreated() ? gui->automationEditorIfCreated()->parentWidget() : nullptr
+	};
+	for (auto editorParent : editorParents)
 	{
-		if (!editorParent->isHidden())
+		if (editorParent && !editorParent->isHidden())
 		{
 			editorParent->setFocus();
 			return;
@@ -1386,9 +1430,9 @@ void MainWindow::toggleControllerRack()
 void MainWindow::updatePlayPauseIcons()
 {
 	getGUI()->songEditor()->setPauseIcon( false );
-	getGUI()->automationEditor()->setPauseIcon( false );
+	if (auto* ae = getGUI()->automationEditorIfCreated()) { ae->setPauseIcon( false ); }
 	getGUI()->patternEditor()->setPauseIcon( false );
-	getGUI()->pianoRoll()->setPauseIcon( false );
+	if (auto* pr = getGUI()->pianoRollIfCreated()) { pr->setPauseIcon( false ); }
 
 	if( Engine::getSong()->isPlaying() )
 	{
@@ -1399,7 +1443,7 @@ void MainWindow::updatePlayPauseIcons()
 				break;
 
 			case Song::PlayMode::AutomationClip:
-				getGUI()->automationEditor()->setPauseIcon( true );
+				if (auto* ae = getGUI()->automationEditorIfCreated()) { ae->setPauseIcon( true ); }
 				break;
 
 			case Song::PlayMode::Pattern:
@@ -1407,7 +1451,7 @@ void MainWindow::updatePlayPauseIcons()
 				break;
 
 			case Song::PlayMode::MidiClip:
-				getGUI()->pianoRoll()->setPauseIcon( true );
+				if (auto* pr = getGUI()->pianoRollIfCreated()) { pr->setPauseIcon( true ); }
 				break;
 
 			default:
@@ -1633,9 +1677,37 @@ void MainWindow::updateFunMode()
 }
 
 
+void MainWindow::populateToolsMenu()
+{
+	if (m_toolsMenuPopulated) { return; }
+	m_toolsMenuPopulated = true;
+
+	for (const Plugin::Descriptor* desc : getPluginFactory()->descriptors(Plugin::Type::Tool))
+	{
+		QAction* action = m_toolsMenu->addAction(desc->logo->icon(), desc->displayName);
+		action->setData(QString::fromUtf8(desc->name));
+		m_tools.push_back(nullptr);
+	}
+}
+
+
+
+
 void MainWindow::showTool( QAction * _idx )
 {
-	PluginView * p = m_tools[m_toolsMenu->actions().indexOf( _idx )];
+	populateToolsMenu();
+	const int index = m_toolsMenu->actions().indexOf(_idx);
+	if (index < 0 || index >= m_tools.size()) { return; }
+
+	if (!m_tools[index])
+	{
+		const QString pluginName = _idx->data().toString();
+		auto* tool = ToolPlugin::instantiate(pluginName, /*this*/nullptr);
+		if (!tool) { return; }
+		m_tools[index] = tool->createView(this);
+	}
+
+	PluginView * p = m_tools[index];
 	p->show();
 	p->parentWidget()->show();
 	p->setFocus();

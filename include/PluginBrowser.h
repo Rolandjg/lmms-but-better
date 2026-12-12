@@ -25,12 +25,21 @@
 #ifndef LMMS_GUI_PLUGIN_BROWSER_H
 #define LMMS_GUI_PLUGIN_BROWSER_H
 
+#include <atomic>
+#include <deque>
+#include <thread>
+
 #include <QPixmap>
 
 #include "SideBarWidget.h"
 #include "Plugin.h"
 
+class QLabel;
+class QLineEdit;
+class QProgressBar;
+class QTimer;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 namespace lmms::gui
 {
@@ -40,18 +49,50 @@ class PluginBrowser : public SideBarWidget
 	Q_OBJECT
 public:
 	PluginBrowser( QWidget * _parent );
-	~PluginBrowser() override = default;
+	~PluginBrowser() override;
 
 private slots:
 	void onFilterChanged( const QString & filter );
 
 private:
-	void addPlugins();
+	struct PendingGroup
+	{
+		QTreeWidgetItem* rootItem = nullptr;
+		Plugin::Descriptor::SubPluginFeatures::KeyList keys;
+		decltype(keys.size()) nextIndex = 0;
+	};
+
+	void startAsyncLoad();
+	void stopLoader();
+	void onLoadProgress(int done, int total, const QString& status);
+	void onNativePluginDiscovered(const Plugin::Descriptor* desc);
+	void onSubPluginsDiscovered(const Plugin::Descriptor* desc,
+		Plugin::Descriptor::SubPluginFeatures::KeyList keys);
+	void onLoaderFinished();
+	void drainPendingUiBatch();
+	void finishLoadingIfReady();
+
+	QTreeWidgetItem* addPluginItem(const Plugin::Descriptor::SubPluginFeatures::Key& key,
+		QTreeWidgetItem* root, int insertIndex = -1);
+	QTreeWidgetItem* findOrCreateSortedRoot(const QString& label);
+	void applyFilterToItem(QTreeWidgetItem* item, const QString& filter);
 	void updateRootVisibility( int index );
 	void updateRootVisibilities();
 
 	QWidget * m_view;
+	QLineEdit * m_searchBar;
+	QWidget * m_loadingContainer;
+	QLabel * m_loadingLabel;
+	QProgressBar * m_loadingBar;
 	QTreeWidget * m_descTree;
+	QTreeWidgetItem * m_lmmsRoot;
+
+	std::deque<PendingGroup> m_pendingGroups;
+	QTimer * m_populateTimer;
+	bool m_loaderDone = false;
+
+	std::atomic<bool> m_cancelLoader{false};
+	std::thread m_loaderThread;
 };
 
 

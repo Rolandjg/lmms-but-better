@@ -30,12 +30,14 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHash>
 #include <QIconEngine>
 #include <QImageReader>
 #include <QPainter>
 #include <QPixmapCache>
 #include <QResource>
 #include <QScreen>
+#include <QStringList>
 #include <QStyle>
 #include <QStyleOption>
 #include <QSvgRenderer>
@@ -44,8 +46,34 @@ namespace lmms::embed {
 
 namespace {
 
+struct ResolvedArtwork
+{
+	QString path;
+	bool isSvg = false;
+};
+
+struct ArtworkCacheState
+{
+	QStringList searchPaths;
+	QHash<QString, ResolvedArtwork> resolved;
+	QHash<QString, QSize> svgNaturalSizes;
+};
+
+auto artworkCache() -> ArtworkCacheState&
+{
+	static ArtworkCacheState cache;
+	const auto currentPaths = QDir::searchPaths("artwork");
+	if (cache.searchPaths != currentPaths)
+	{
+		cache.searchPaths = currentPaths;
+		cache.resolved.clear();
+		cache.svgNaturalSizes.clear();
+	}
+	return cache;
+}
+
 // Render an SVG at the given logical size (or its default size if empty) and device pixel ratio
-auto renderSvg(const QString& resourceName, QSize logicalSize, qreal devicePixelRatio) -> QImage
+auto renderSvg(const QString& resourceName, QSize logicalSize, qreal devicePixelRatio, QSize* outDefaultSize = nullptr) -> QImage
 {
 	// QFile requires the file extension to be present, unlike QImageReader
 	QString fileName = resourceName;
@@ -65,7 +93,9 @@ auto renderSvg(const QString& resourceName, QSize logicalSize, qreal devicePixel
 		return {};
 	}
 
-	if (logicalSize.isEmpty()) { logicalSize = renderer.defaultSize(); }
+	const QSize defaultSize = renderer.defaultSize();
+	if (outDefaultSize) { *outDefaultSize = defaultSize; }
+	if (logicalSize.isEmpty()) { logicalSize = defaultSize; }
 	const auto physicalSize = QSize{
 		std::max(1, qRound(logicalSize.width() * devicePixelRatio)),
 		std::max(1, qRound(logicalSize.height() * devicePixelRatio))
@@ -85,8 +115,13 @@ auto loadSvgPixmap(const QString& resourceName, int width, int height) -> QPixma
 	const auto logicalSize = (width > 0 && height > 0) ? QSize{width, height} : QSize{};
 	const qreal devicePixelRatio = QGuiApplication::primaryScreen()->devicePixelRatio();
 
-	const auto image = renderSvg(resourceName, logicalSize, devicePixelRatio);
+	QSize defaultSize;
+	const auto image = renderSvg(resourceName, logicalSize, devicePixelRatio, &defaultSize);
 	if (image.isNull()) { return QPixmap{1, 1}; }
+	if (!defaultSize.isEmpty())
+	{
+		artworkCache().svgNaturalSizes.insert(resourceName, defaultSize);
+	}
 
 	auto pixmap = QPixmap::fromImage(image);
 	pixmap.setDevicePixelRatio(devicePixelRatio);
@@ -95,35 +130,69 @@ auto loadSvgPixmap(const QString& resourceName, int width, int height) -> QPixma
 
 // Find the artwork file for a name like "add", preferring SVG over PNG within each artwork directory.
 // Qt's own lookup tries every directory for each suffix in turn, so a PNG anywhere would always beat an SVG.
-auto resolveArtwork(const QString& name) -> QString
+auto resolveArtworkInfo(const QString& name) -> ResolvedArtwork
 {
-	if (QDir::isAbsolutePath(name)) { return name; }
+	auto& cache = artworkCache();
+	if (const auto it = cache.resolved.constFind(name); it != cache.resolved.constEnd())
+	{
+		return *it;
+	}
 
-	for (const auto& path : QDir::searchPaths("artwork"))
+	ResolvedArtwork result;
+	if (QDir::isAbsolutePath(name))
+	{
+		result.path = name;
+		result.isSvg = name.endsWith(".svg", Qt::CaseInsensitive)
+			|| QImageReader{name}.format().toLower() == "svg";
+		cache.resolved.insert(name, result);
+		return result;
+	}
+
+	for (const auto& path : cache.searchPaths)
 	{
 		const auto base = QDir{path}.filePath(name);
-		for (const auto& candidate : {base, base + ".svg", base + ".png"})
+		if (QFileInfo{base}.isFile())
 		{
-			if (QFileInfo{candidate}.isFile()) { return candidate; }
+			result.path = base;
+			result.isSvg = base.endsWith(".svg", Qt::CaseInsensitive)
+				|| (!base.endsWith(".png", Qt::CaseInsensitive) && QImageReader{base}.format().toLower() == "svg");
+			cache.resolved.insert(name, result);
+			return result;
+		}
+		if (const auto svgCandidate = base + ".svg"; QFileInfo{svgCandidate}.isFile())
+		{
+			result.path = svgCandidate;
+			result.isSvg = true;
+			cache.resolved.insert(name, result);
+			return result;
+		}
+		if (const auto pngCandidate = base + ".png"; QFileInfo{pngCandidate}.isFile())
+		{
+			result.path = pngCandidate;
+			result.isSvg = false;
+			cache.resolved.insert(name, result);
+			return result;
 		}
 	}
 
 	// Let Qt try any other image formats
-	return "artwork:" + name;
+	result.path = "artwork:" + name;
+	result.isSvg = QImageReader{result.path}.format().toLower() == "svg";
+	cache.resolved.insert(name, result);
+	return result;
 }
 
 auto loadPixmap(const QString& name, int width, int height, const char* const* xpm) -> QPixmap
 {
 	if (xpm) { return QPixmap{xpm}; }
 
-	const auto resourceName = resolveArtwork(name);
-	auto reader = QImageReader{resourceName};
-
-	if (reader.format().toLower() == "svg")
+	const auto info = resolveArtworkInfo(name);
+	if (info.isSvg)
 	{
-		return loadSvgPixmap(resourceName, width, height);
+		return loadSvgPixmap(info.path, width, height);
 	}
 
+	auto reader = QImageReader{info.path};
 	if (width > 0 && height > 0) { reader.setScaledSize(QSize{width, height}); }
 
 	const auto pixmap = QPixmap::fromImageReader(&reader);
@@ -212,6 +281,19 @@ private:
 	{
 		if (!m_naturalSize.isValid())
 		{
+			if (!m_xpm)
+			{
+				const auto info = resolveArtworkInfo(m_name);
+				if (info.isSvg)
+				{
+					auto& sizes = artworkCache().svgNaturalSizes;
+					if (const auto it = sizes.constFind(info.path); it != sizes.constEnd())
+					{
+						m_naturalSize = *it;
+						return m_naturalSize;
+					}
+				}
+			}
 			const auto pixmap = getIconPixmap(m_name.toStdString(), -1, -1, m_xpm);
 			m_naturalSize = logicalSize(pixmap);
 		}
@@ -225,10 +307,21 @@ private:
 
 		if (!m_xpm)
 		{
-			const auto resourceName = resolveArtwork(m_name);
-			if (QImageReader{resourceName}.format().toLower() == "svg")
+			const auto info = resolveArtworkInfo(m_name);
+			if (info.isSvg)
 			{
-				return renderSvg(resourceName, logical, dpr);
+				// Reuse the already-rendered pixmap from QPixmapCache when natural size and DPR match,
+				// avoiding a second SVG file open, XML parse, and rasterization on first icon draw.
+				const qreal primaryDpr = QGuiApplication::primaryScreen()
+					? QGuiApplication::primaryScreen()->devicePixelRatio() : 1.0;
+				if (logical == naturalSize() && qFuzzyCompare(dpr, primaryDpr))
+				{
+					if (QPixmap cached; QPixmapCache::find(m_name, &cached) && cached.size() == physical)
+					{
+						return cached.toImage();
+					}
+				}
+				return renderSvg(info.path, logical, dpr);
 			}
 		}
 

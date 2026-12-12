@@ -285,6 +285,7 @@ private:
 	} m_keyMods;
 
 	QMenu * m_toolsMenu;
+	bool m_toolsMenuPopulated = false;
 	QAction * m_undoAction;
 	QAction * m_redoAction;
 	QList<PluginView *> m_tools;
@@ -316,6 +317,7 @@ private:
 
 private slots:
 	void browseHelp();
+	void populateToolsMenu();
 	void showTool( QAction * _idx );
 	void updateViewMenu();
 	void updateConfig( QAction * _who );

@@ -50,10 +50,7 @@ public:
 	SampleTrackView( SampleTrack* Track, TrackContainerView* tcv );
 	~SampleTrackView() override;
 
-	SampleTrackWindow * getSampleTrackWindow()
-	{
-		return m_window;
-	}
+	SampleTrackWindow * getSampleTrackWindow();
 
 	SampleTrack * model()
 	{
@@ -94,7 +91,7 @@ private slots:
 
 
 private:
-	SampleTrackWindow * m_window;
+	SampleTrackWindow * m_window = nullptr;
 	QToolButton* m_recordArmBtn = nullptr;
 	MixerChannelLcdSpinBox* m_mixerChannelNumber;
 	Knob * m_volumeKnob;

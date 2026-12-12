@@ -59,6 +59,7 @@ public:
 
 protected:
 	void setupActions();
+	void showEvent(QShowEvent* event) override;
 
 
 private slots:
@@ -86,6 +87,7 @@ private:
 		* m_actionAlignJustify;
 	QComboBox * m_comboFont;
 	QComboBox * m_comboSize;
+	bool m_fontsPopulated = false;
 
 } ;
 

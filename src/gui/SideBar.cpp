@@ -124,6 +124,24 @@ void SideBar::appendTab( SideBarWidget *widget )
 
 
 
+void SideBar::appendTab( const QString& title, const QPixmap& icon, std::function<SideBarWidget*()> factory )
+{
+	auto button = new SideBarButton(orientation(), this);
+	button->setText( " " + title );
+	button->setIcon( icon );
+	button->setLayoutDirection( Qt::RightToLeft );
+	button->setCheckable( true );
+	m_widgets[button] = nullptr;
+	m_factories[button] = std::move(factory);
+	m_btnGroup.addButton( button );
+	addWidget( button );
+
+	button->setToolTip(title);
+}
+
+
+
+
 void SideBar::toggleButton( QAbstractButton * button )
 {
 	QToolButton *toolButton = nullptr;
@@ -137,6 +155,23 @@ void SideBar::toggleButton( QAbstractButton * button )
 		if( curBtn == button )
 		{
 			toolButton = curBtn;
+			if (!curWidget && button->isChecked())
+			{
+				if (auto factoryIt = m_factories.find(curBtn); factoryIt != m_factories.end() && factoryIt.value())
+				{
+					auto* created = factoryIt.value()();
+					factoryIt.value() = nullptr;
+					if (created)
+					{
+						created->hide();
+						created->setMinimumWidth(200);
+						connect(created, &SideBarWidget::closeButtonClicked,
+							[curBtn]() { curBtn->click(); });
+						it.value() = created;
+						curWidget = created;
+					}
+				}
+			}
 			activeWidget = curWidget;
 		}
 		else

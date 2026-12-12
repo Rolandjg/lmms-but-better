@@ -130,7 +130,10 @@ void Clip::copyStateTo( Clip *src, Clip *dst )
 		dst->movePosition( pos );
 
 		AutomationClip::resolveAllIDs();
-		gui::getGUI()->automationEditor()->m_editor->updateAfterClipChange();
+		if (gui::getGUI() && gui::getGUI()->automationEditorIfCreated())
+		{
+			gui::getGUI()->automationEditorIfCreated()->m_editor->updateAfterClipChange();
+		}
 	}
 }
 

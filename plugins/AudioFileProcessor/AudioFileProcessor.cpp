@@ -609,6 +609,44 @@ void AudioFileProcessor::setAudioFile(const QString& _audio_file, bool _rename)
 
 
 
+bool AudioFileProcessor::loadSampleBuffer(std::shared_ptr<const SampleBuffer> buffer, const QString& name)
+{
+	if (!buffer || buffer->empty()) { return false; }
+
+	if (!name.isEmpty() &&
+		(instrumentTrack()->name() == QFileInfo(m_sample.sampleFile()).fileName()
+			|| m_sample.sampleFile().isEmpty()
+			|| instrumentTrack()->name() == tr("AudioFileProcessor")))
+	{
+		instrumentTrack()->setName(name);
+	}
+
+	m_sourceBuffer = std::move(buffer);
+	m_sampleTempoModel.setValue(detectTempo(name,
+		m_sourceBuffer->sampleRate() > 0 ? static_cast<double>(m_sourceBuffer->size()) / m_sourceBuffer->sampleRate() : 0.0));
+	m_warpedRatio = 0.0;
+	rebuildPlaybackSample();
+	loopPointChanged();
+	ampModelChanged();
+	m_nextPlayStartPoint = m_sample.startFrame();
+	m_nextPlayBackwards = false;
+
+	if (!m_loading)
+	{
+		if (m_sliceMethodModel.value() == static_cast<int>(SliceMethod::Manual))
+		{
+			m_sliceMethodModel.setValue(static_cast<int>(SliceMethod::Transients));
+		}
+		m_slicingQueued = false;
+		updateSlices();
+	}
+	emit sampleUpdated();
+	return true;
+}
+
+
+
+
 bool AudioFileProcessor::crossfadeActive() const
 {
 	// Baked crossfades only make sense for forward loops

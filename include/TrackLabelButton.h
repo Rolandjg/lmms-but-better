@@ -66,7 +66,7 @@ private:
 private:
 	TrackView * m_trackView;
 	std::string m_iconName;
-	TrackRenameLineEdit * m_renameLineEdit;
+	TrackRenameLineEdit * m_renameLineEdit = nullptr;
 	QRect m_buttonRect;
 	QString elideName( const QString &name );
 

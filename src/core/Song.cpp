@@ -900,32 +900,43 @@ void Song::clearProject()
 
 	Engine::audioEngine()->requestChangeInModel();
 
-	if( getGUI() != nullptr && getGUI()->patternEditor() )
-	{
-		getGUI()->patternEditor()->m_editor->clearAllTracks();
-	}
-	if( getGUI() != nullptr && getGUI()->songEditor() )
-	{
-		getGUI()->songEditor()->m_editor->clearAllTracks();
-	}
-	if( getGUI() != nullptr && getGUI()->mixerView() )
-	{
-		getGUI()->mixerView()->clear();
-	}
-	QCoreApplication::sendPostedEvents();
-	Engine::patternStore()->clearAllTracks();
-	clearAllTracks();
+	const bool hadContent = !tracks().empty()
+		|| !Engine::patternStore()->tracks().empty()
+		|| Engine::mixer()->numChannels() > 1
+		|| !m_controllers.empty();
 
-	Engine::mixer()->clear();
-
-	if( getGUI() != nullptr && getGUI()->automationEditor() )
+	if (hadContent)
 	{
-		getGUI()->automationEditor()->setCurrentClip( nullptr );
+		if( getGUI() != nullptr && getGUI()->patternEditor() )
+		{
+			getGUI()->patternEditor()->m_editor->clearAllTracks();
+		}
+		if( getGUI() != nullptr && getGUI()->songEditor() )
+		{
+			getGUI()->songEditor()->m_editor->clearAllTracks();
+		}
+		if( getGUI() != nullptr && getGUI()->mixerView() )
+		{
+			getGUI()->mixerView()->clear();
+		}
+		QCoreApplication::sendPostedEvents();
+		Engine::patternStore()->clearAllTracks();
+		clearAllTracks();
+
+		Engine::mixer()->clear();
 	}
 
-	if( getGUI() != nullptr && getGUI()->pianoRoll() )
+	if (getGUI() != nullptr)
 	{
-		getGUI()->pianoRoll()->reset();
+		getGUI()->clearPendingEditorStates();
+		if (auto* ae = getGUI()->automationEditorIfCreated())
+		{
+			ae->setCurrentClip(nullptr);
+		}
+		if (auto* pr = getGUI()->pianoRollIfCreated())
+		{
+			pr->reset();
+		}
 	}
 
 	m_tempoModel.reset();
@@ -948,9 +959,9 @@ void Song::clearProject()
 
 	Engine::audioEngine()->doneChangeInModel();
 
-	if( getGUI() != nullptr && getGUI()->getProjectNotes() )
+	if( getGUI() != nullptr && getGUI()->projectNotesIfCreated() )
 	{
-		getGUI()->getProjectNotes()->clear();
+		getGUI()->projectNotesIfCreated()->clear();
 	}
 
 	removeAllControllers();
@@ -1219,21 +1230,44 @@ void Song::loadProject( const QString & fileName )
 			}
 			else if( getGUI() != nullptr )
 			{
+				const QDomElement el = node.toElement();
+				const bool shouldShow = el.attribute("visible", "0").toInt() != 0;
 				if( node.nodeName() == getGUI()->getControllerRackView()->nodeName() )
 				{
-					getGUI()->getControllerRackView()->restoreState( node.toElement() );
+					getGUI()->getControllerRackView()->restoreState( el );
 				}
-				else if( node.nodeName() == getGUI()->pianoRoll()->nodeName() )
+				else if( node.nodeName() == QLatin1String("pianoroll") )
 				{
-					getGUI()->pianoRoll()->restoreState( node.toElement() );
+					if (getGUI()->pianoRollIfCreated() || shouldShow)
+					{
+						getGUI()->pianoRoll()->restoreState( el );
+					}
+					else
+					{
+						getGUI()->setPendingPianoRollState( el );
+					}
 				}
-				else if( node.nodeName() == getGUI()->automationEditor()->m_editor->nodeName() )
+				else if( node.nodeName() == QLatin1String("automationeditor") )
 				{
-					getGUI()->automationEditor()->m_editor->restoreState( node.toElement() );
+					if (getGUI()->automationEditorIfCreated() || shouldShow)
+					{
+						getGUI()->automationEditor()->m_editor->restoreState( el );
+					}
+					else
+					{
+						getGUI()->setPendingAutomationEditorState( el );
+					}
 				}
-				else if( node.nodeName() == getGUI()->getProjectNotes()->nodeName() )
+				else if( node.nodeName() == QLatin1String("projectnotes") )
 				{
-					 getGUI()->getProjectNotes()->SerializingObject::restoreState( node.toElement() );
+					if (getGUI()->projectNotesIfCreated() || shouldShow)
+					{
+						getGUI()->getProjectNotes()->SerializingObject::restoreState( el );
+					}
+					else
+					{
+						getGUI()->setPendingProjectNotesState( el );
+					}
 				}
 			}
 			else if (node.nodeName() != Engine::mixer()->nodeName())
@@ -1357,9 +1391,32 @@ DataFile Song::toDataFile(bool withGuiState, bool crashSave)
 	if (withGuiState && getGUI() != nullptr)
 	{
 		getGUI()->getControllerRackView()->saveState( dataFile, dataFile.content() );
-		getGUI()->pianoRoll()->saveState( dataFile, dataFile.content() );
-		getGUI()->automationEditor()->m_editor->saveState( dataFile, dataFile.content() );
-		getGUI()->getProjectNotes()->SerializingObject::saveState( dataFile, dataFile.content() );
+		if (auto* pr = getGUI()->pianoRollIfCreated())
+		{
+			pr->saveState( dataFile, dataFile.content() );
+		}
+		else if (const auto pending = getGUI()->pendingPianoRollState(); !pending.isNull())
+		{
+			dataFile.content().appendChild(dataFile.importNode(pending, true));
+		}
+
+		if (auto* ae = getGUI()->automationEditorIfCreated())
+		{
+			ae->m_editor->saveState( dataFile, dataFile.content() );
+		}
+		else if (const auto pending = getGUI()->pendingAutomationEditorState(); !pending.isNull())
+		{
+			dataFile.content().appendChild(dataFile.importNode(pending, true));
+		}
+
+		if (auto* notes = getGUI()->projectNotesIfCreated())
+		{
+			notes->SerializingObject::saveState( dataFile, dataFile.content() );
+		}
+		else if (const auto pending = getGUI()->pendingProjectNotesState(); !pending.isNull())
+		{
+			dataFile.content().appendChild(dataFile.importNode(pending, true));
+		}
 	}
 	else if (withGuiState)
 	{

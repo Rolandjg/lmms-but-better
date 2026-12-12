@@ -24,13 +24,21 @@
 
 #include "PluginBrowser.h"
 
+#include <algorithm>
+#include <vector>
+
+#include <QCoreApplication>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProgressBar>
+#include <QSet>
 #include <QStyleOption>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include "embed.h"
@@ -67,11 +75,27 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 								m_view );
 	hint->setWordWrap( true );
 
-	auto searchBar = new QLineEdit(m_view);
-	searchBar->setPlaceholderText(tr("Search"));
-	searchBar->setMaxLength(64);
-	searchBar->setClearButtonEnabled(true);
-	searchBar->addAction(embed::getIcon("zoom"), QLineEdit::LeadingPosition);
+	m_searchBar = new QLineEdit(m_view);
+	m_searchBar->setPlaceholderText(tr("Search"));
+	m_searchBar->setMaxLength(64);
+	m_searchBar->setClearButtonEnabled(true);
+	m_searchBar->addAction(embed::getIcon("zoom"), QLineEdit::LeadingPosition);
+
+	m_loadingContainer = new QWidget(m_view);
+	auto loadingLayout = new QVBoxLayout(m_loadingContainer);
+	loadingLayout->setContentsMargins(0, 2, 0, 2);
+	loadingLayout->setSpacing(3);
+
+	m_loadingLabel = new QLabel(tr("Loading plugins..."), m_loadingContainer);
+	m_loadingLabel->setWordWrap(true);
+
+	m_loadingBar = new QProgressBar(m_loadingContainer);
+	m_loadingBar->setTextVisible(false);
+	m_loadingBar->setFixedHeight(6);
+	m_loadingBar->setRange(0, 0);
+
+	loadingLayout->addWidget(m_loadingLabel);
+	loadingLayout->addWidget(m_loadingBar);
 
 	m_descTree = new QTreeWidget( m_view );
 	m_descTree->setColumnCount( 1 );
@@ -79,20 +103,314 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	m_descTree->setIndentation( 10 );
 	m_descTree->setSelectionMode( QAbstractItemView::NoSelection );
 
-	connect( searchBar, SIGNAL( textEdited( const QString& ) ),
+	connect( m_searchBar, SIGNAL( textEdited( const QString& ) ),
 			this, SLOT( onFilterChanged( const QString& ) ) );
 
 	view_layout->addWidget( hint );
-	view_layout->addWidget( searchBar );
+	view_layout->addWidget( m_searchBar );
+	view_layout->addWidget( m_loadingContainer );
 	view_layout->addWidget( m_descTree );
 
-	// Add plugins to the tree
-	addPlugins();
+	// Add a root node to the tree for native LMMS plugins
+	m_lmmsRoot = new QTreeWidgetItem();
+	m_lmmsRoot->setText(0, QStringLiteral("LMMS"));
+	m_descTree->addTopLevelItem(m_lmmsRoot);
+	m_lmmsRoot->setExpanded(true);
+	m_lmmsRoot->setHidden(true);
 
 	// Resize
 	m_descTree->header()->setSectionResizeMode( QHeaderView::ResizeToContents );
 
-	// Hide empty roots
+	m_populateTimer = new QTimer(this);
+	m_populateTimer->setInterval(0);
+	connect(m_populateTimer, &QTimer::timeout, this, &PluginBrowser::drainPendingUiBatch);
+
+	if (auto* app = QCoreApplication::instance())
+	{
+		connect(app, &QCoreApplication::aboutToQuit, this, &PluginBrowser::stopLoader);
+	}
+
+	// Discover and populate plugins asynchronously so opening the panel never hangs the UI
+	startAsyncLoad();
+}
+
+
+PluginBrowser::~PluginBrowser()
+{
+	stopLoader();
+}
+
+
+void PluginBrowser::stopLoader()
+{
+	m_cancelLoader.store(true, std::memory_order_release);
+	if (m_loaderThread.joinable())
+	{
+		m_loaderThread.join();
+	}
+	if (m_populateTimer)
+	{
+		m_populateTimer->stop();
+	}
+}
+
+
+void PluginBrowser::startAsyncLoad()
+{
+	m_loaderThread = std::thread([this]()
+	{
+		auto* factory = getPluginFactory();
+		QSet<const Plugin::Descriptor*> seen;
+		std::vector<const Plugin::Descriptor*> subPluginDescs;
+
+		const auto processDiscovered = [&]()
+		{
+			const auto descs = factory->discoveredDescriptors(Plugin::Type::Instrument);
+			for (const auto* desc : descs)
+			{
+				if (!desc || seen.contains(desc)) { continue; }
+				seen.insert(desc);
+				if (desc->subPluginFeatures)
+				{
+					subPluginDescs.push_back(desc);
+				}
+				else
+				{
+					QMetaObject::invokeMethod(this, [this, desc]()
+					{
+						onNativePluginDiscovered(desc);
+					}, Qt::QueuedConnection);
+				}
+			}
+		};
+
+		// Emit any instrument plugins already loaded on demand
+		processDiscovered();
+
+		if (!factory->isFullyDiscovered())
+		{
+			int total = factory->discoveryTotal();
+			int done = factory->discoveryDone();
+			QMetaObject::invokeMethod(this, [this, done, total]()
+			{
+				onLoadProgress(done, total,
+					total > 0 ? tr("Loading plugins (%1/%2)...").arg(done).arg(total)
+					          : tr("Loading plugins..."));
+			}, Qt::QueuedConnection);
+
+			QString loadedName;
+			while (!m_cancelLoader.load(std::memory_order_acquire)
+				&& factory->discoverNextPlugin(&loadedName))
+			{
+				processDiscovered();
+				done = factory->discoveryDone();
+				total = factory->discoveryTotal();
+				const QString nameCopy = loadedName;
+				QMetaObject::invokeMethod(this, [this, done, total, nameCopy]()
+				{
+					onLoadProgress(done, total,
+						total > 0 ? tr("Loading plugins (%1/%2)...").arg(done).arg(total)
+						          : tr("Loading %1...").arg(nameCopy));
+				}, Qt::QueuedConnection);
+			}
+		}
+
+		if (!m_cancelLoader.load(std::memory_order_acquire))
+		{
+			processDiscovered();
+
+			std::sort(subPluginDescs.begin(), subPluginDescs.end(),
+				[](const Plugin::Descriptor* d1, const Plugin::Descriptor* d2)
+				{
+					return qstricmp(d1->displayName, d2->displayName) < 0;
+				});
+
+			for (const auto* desc : subPluginDescs)
+			{
+				if (m_cancelLoader.load(std::memory_order_acquire)) { break; }
+
+				const QString displayName = QString::fromUtf8(desc->displayName);
+				QMetaObject::invokeMethod(this, [this, displayName]()
+				{
+					onLoadProgress(0, 0, tr("Scanning %1 plugins...").arg(displayName));
+				}, Qt::QueuedConnection);
+
+				Plugin::Descriptor::SubPluginFeatures::KeyList subPluginKeys;
+				desc->subPluginFeatures->listSubPluginKeys(desc, subPluginKeys);
+				if (m_cancelLoader.load(std::memory_order_acquire)) { break; }
+
+				std::sort(subPluginKeys.begin(), subPluginKeys.end(),
+					[](const auto& l, const auto& r)
+					{
+						return QString::compare(l.displayName(), r.displayName(), Qt::CaseInsensitive) < 0;
+					});
+
+				QMetaObject::invokeMethod(this, [this, desc, keys = std::move(subPluginKeys)]() mutable
+				{
+					onSubPluginsDiscovered(desc, std::move(keys));
+				}, Qt::QueuedConnection);
+			}
+		}
+
+		if (!m_cancelLoader.load(std::memory_order_acquire))
+		{
+			QMetaObject::invokeMethod(this, [this]()
+			{
+				onLoaderFinished();
+			}, Qt::QueuedConnection);
+		}
+	});
+}
+
+
+void PluginBrowser::onLoadProgress(int done, int total, const QString& status)
+{
+	if (m_loadingLabel)
+	{
+		m_loadingLabel->setText(status);
+	}
+	if (m_loadingBar)
+	{
+		if (total > 0)
+		{
+			if (m_loadingBar->maximum() != total)
+			{
+				m_loadingBar->setRange(0, total);
+			}
+			m_loadingBar->setValue(done);
+		}
+		else
+		{
+			m_loadingBar->setRange(0, 0);
+		}
+	}
+}
+
+
+QTreeWidgetItem* PluginBrowser::addPluginItem(
+	const Plugin::Descriptor::SubPluginFeatures::Key& key,
+	QTreeWidgetItem* root, int insertIndex)
+{
+	auto* item = new QTreeWidgetItem();
+	auto* widget = new PluginDescWidget(key, m_descTree);
+	item->setData(0, Qt::UserRole, widget->name());
+	if (insertIndex >= 0 && insertIndex < root->childCount())
+	{
+		root->insertChild(insertIndex, item);
+	}
+	else
+	{
+		root->addChild(item);
+	}
+	m_descTree->setItemWidget(item, 0, widget);
+	applyFilterToItem(item, m_searchBar->text());
+	return item;
+}
+
+
+QTreeWidgetItem* PluginBrowser::findOrCreateSortedRoot(const QString& label)
+{
+	// Keep "LMMS" at index 0; insert subplugin roots alphabetically after it
+	const int count = m_descTree->topLevelItemCount();
+	int insertIndex = count;
+	for (int i = 1; i < count; ++i)
+	{
+		auto* existing = m_descTree->topLevelItem(i);
+		const int cmp = QString::compare(label, existing->text(0), Qt::CaseInsensitive);
+		if (cmp == 0) { return existing; }
+		if (cmp < 0)
+		{
+			insertIndex = i;
+			break;
+		}
+	}
+	auto* root = new QTreeWidgetItem();
+	root->setText(0, label);
+	m_descTree->insertTopLevelItem(insertIndex, root);
+	return root;
+}
+
+
+void PluginBrowser::onNativePluginDiscovered(const Plugin::Descriptor* desc)
+{
+	const auto key = Plugin::Descriptor::SubPluginFeatures::Key(desc, desc->name);
+	const QString newName = key.displayName();
+
+	int insertIndex = m_lmmsRoot->childCount();
+	for (int i = 0; i < m_lmmsRoot->childCount(); ++i)
+	{
+		const QString existingName = m_lmmsRoot->child(i)->data(0, Qt::UserRole).toString();
+		if (QString::compare(newName, existingName, Qt::CaseInsensitive) < 0)
+		{
+			insertIndex = i;
+			break;
+		}
+	}
+
+	addPluginItem(key, m_lmmsRoot, insertIndex);
+	m_lmmsRoot->setHidden(false);
+	m_lmmsRoot->setExpanded(true);
+}
+
+
+void PluginBrowser::onSubPluginsDiscovered(const Plugin::Descriptor* desc,
+	Plugin::Descriptor::SubPluginFeatures::KeyList keys)
+{
+	if (keys.empty()) { return; }
+
+	auto* root = findOrCreateSortedRoot(QString::fromUtf8(desc->displayName));
+	m_pendingGroups.push_back(PendingGroup{root, std::move(keys), 0});
+	if (!m_populateTimer->isActive())
+	{
+		m_populateTimer->start();
+	}
+}
+
+
+void PluginBrowser::drainPendingUiBatch()
+{
+	constexpr int BATCH_SIZE = 25;
+	int inserted = 0;
+
+	while (!m_pendingGroups.empty() && inserted < BATCH_SIZE)
+	{
+		auto& group = m_pendingGroups.front();
+		while (group.nextIndex < group.keys.size() && inserted < BATCH_SIZE)
+		{
+			addPluginItem(group.keys[group.nextIndex], group.rootItem);
+			++group.nextIndex;
+			++inserted;
+		}
+		group.rootItem->setHidden(group.rootItem->childCount() == 0);
+		if (group.nextIndex >= group.keys.size())
+		{
+			m_pendingGroups.pop_front();
+		}
+	}
+
+	if (m_pendingGroups.empty())
+	{
+		m_populateTimer->stop();
+		finishLoadingIfReady();
+	}
+}
+
+
+void PluginBrowser::onLoaderFinished()
+{
+	m_loaderDone = true;
+	finishLoadingIfReady();
+}
+
+
+void PluginBrowser::finishLoadingIfReady()
+{
+	if (!m_loaderDone || !m_pendingGroups.empty()) { return; }
+
+	if (m_loadingContainer)
+	{
+		m_loadingContainer->hide();
+	}
 	updateRootVisibilities();
 }
 
@@ -114,6 +432,14 @@ void PluginBrowser::updateRootVisibilities()
 }
 
 
+void PluginBrowser::applyFilterToItem(QTreeWidgetItem* item, const QString& filter)
+{
+	auto* descWidget = static_cast<PluginDescWidget*>(m_descTree->itemWidget(item, 0));
+	if (!descWidget) { return; }
+	item->setHidden(!filter.isEmpty() && !descWidget->name().contains(filter, Qt::CaseInsensitive));
+}
+
+
 void PluginBrowser::onFilterChanged( const QString & filter )
 {
 	int rootCount = m_descTree->topLevelItemCount();
@@ -124,78 +450,7 @@ void PluginBrowser::onFilterChanged( const QString & filter )
 		int itemCount = root->childCount();
 		for (int itemIndex = 0; itemIndex < itemCount; ++itemIndex)
 		{
-			QTreeWidgetItem * item = root->child( itemIndex );
-			auto descWidget = static_cast<PluginDescWidget*>(m_descTree->itemWidget(item, 0));
-			if (descWidget->name().contains(filter, Qt::CaseInsensitive))
-			{
-				item->setHidden( false );
-			}
-			else
-			{
-				item->setHidden( true );
-			}
-		}
-	}
-}
-
-
-void PluginBrowser::addPlugins()
-{
-	// Add a root node to the plugin tree with the specified `label` and return it
-	const auto addRoot = [this](auto label)
-	{
-		const auto root = new QTreeWidgetItem();
-		root->setText(0, label);
-		m_descTree->addTopLevelItem(root);
-		return root;
-	};
-
-	// Add the plugin identified by `key` to the tree under the root node `root`
-	const auto addPlugin = [this](const auto& key, auto root)
-	{
-		const auto item = new QTreeWidgetItem();
-		root->addChild(item);
-		m_descTree->setItemWidget(item, 0, new PluginDescWidget(key, m_descTree));
-	};
-
-	// Remove any existing plugins from the tree
-	m_descTree->clear();
-
-	// Fetch and sort all instrument plugin descriptors
-	auto descs = getPluginFactory()->descriptors(Plugin::Type::Instrument);
-	std::sort(descs.begin(), descs.end(),
-		[](auto d1, auto d2)
-		{
-			return qstricmp(d1->displayName, d2->displayName) < 0;
-		}
-	);
-
-	// Add a root node to the tree for native LMMS plugins
-	const auto lmmsRoot = addRoot("LMMS");
-	lmmsRoot->setExpanded(true);
-
-	// Add all of the descriptors to the tree
-	for (const auto desc : descs)
-	{
-		if (desc->subPluginFeatures)
-		{
-			// Fetch and sort all subplugins for this plugin descriptor
-			auto subPluginKeys = Plugin::Descriptor::SubPluginFeatures::KeyList{};
-			desc->subPluginFeatures->listSubPluginKeys(desc, subPluginKeys);
-			std::sort(subPluginKeys.begin(), subPluginKeys.end(),
-				[](const auto& l, const auto& r)
-				{
-					return QString::compare(l.displayName(), r.displayName(), Qt::CaseInsensitive) < 0;
-				}
-			);
-
-			// Create a root node for this plugin and add the subplugins under it
-			const auto root = addRoot(desc->displayName);
-			for (const auto& key : subPluginKeys) { addPlugin(key, root); }
-		}
-		else
-		{
-			addPlugin(Plugin::Descriptor::SubPluginFeatures::Key(desc, desc->name), lmmsRoot);
+			applyFilterToItem(root->child(itemIndex), filter);
 		}
 	}
 }

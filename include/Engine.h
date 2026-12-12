@@ -82,16 +82,10 @@ public:
 	}
 
 #ifdef LMMS_HAVE_LV2
-	static class Lv2Manager * getLv2Manager()
-	{
-		return s_lv2Manager;
-	}
+	static class Lv2Manager * getLv2Manager();
 #endif
 
-	static Ladspa2LMMS * getLADSPAManager()
-	{
-		return s_ladspaManager;
-	}
+	static Ladspa2LMMS * getLADSPAManager();
 
 	static float framesPerTick()
 	{

@@ -29,6 +29,7 @@
 #include <QDir>
 #include <QLibrary>
 #include <QRegularExpression>
+#include <algorithm>
 #include <memory>
 #include "lmmsconfig.h"
 
@@ -56,7 +57,7 @@ std::unique_ptr<PluginFactory> PluginFactory::s_instance;
 PluginFactory::PluginFactory()
 {
 	setupSearchPaths();
-	discoverPlugins();
+	scanCandidateFiles();
 }
 
 void PluginFactory::setupSearchPaths()
@@ -105,144 +106,326 @@ PluginFactory* getPluginFactory()
 	return PluginFactory::instance();
 }
 
+void PluginFactory::scanCandidateFiles() const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+
+	m_candidateFiles.clear();
+	m_candidateFilesByName.clear();
+
+	for (const QString& searchPath : QDir::searchPaths("plugins"))
+	{
+		auto discoveredPluginList = QDir(searchPath).entryInfoList(nameFilters);
+		m_candidateFiles.unite(QSet<QFileInfo>(discoveredPluginList.begin(), discoveredPluginList.end()));
+	}
+
+	// Apply any plugin filters from environment LMMS_EXCLUDE_PLUGINS
+	filterPlugins(m_candidateFiles);
+
+	for (const QFileInfo& file : m_candidateFiles)
+	{
+		QString key = file.baseName();
+		if (key.startsWith(QLatin1String("lib")))
+		{
+			key = key.mid(3);
+		}
+		m_candidateFilesByName.insert(key.toLower(), file);
+	}
+	m_candidatesScanned = true;
+}
+
+void PluginFactory::preloadSupportLibraries() const
+{
+	for (const QFileInfo& file : m_candidateFiles)
+	{
+		const QString base = file.baseName();
+		if (base.endsWith(QLatin1String("Core"), Qt::CaseInsensitive)
+			|| base.endsWith(QLatin1String("base"), Qt::CaseInsensitive))
+		{
+			loadPluginFile(file, false);
+		}
+	}
+}
+
+bool PluginFactory::loadPluginFile(const QFileInfo& file, bool recordError) const
+{
+	const QString absPath = file.absoluteFilePath();
+	if (m_loadedFilePaths.contains(absPath)) { return true; }
+
+	auto library = std::make_shared<QLibrary>(absPath);
+	if (!library->load())
+	{
+		if (recordError)
+		{
+			m_errors[file.baseName()] = library->errorString();
+			qWarning("%s", library->errorString().toLocal8Bit().data());
+		}
+		return false;
+	}
+
+	m_loadedFilePaths.insert(absPath);
+
+	Plugin::Descriptor* pluginDescriptor = nullptr;
+	if (library->resolve("lmms_plugin_main"))
+	{
+		QString descriptorName = file.baseName() + "_plugin_descriptor";
+		if (descriptorName.left(3) == "lib")
+		{
+			descriptorName = descriptorName.mid(3);
+		}
+
+		pluginDescriptor = reinterpret_cast<Plugin::Descriptor*>(library->resolve(descriptorName.toUtf8().constData()));
+		if (pluginDescriptor == nullptr)
+		{
+			qWarning() << qApp->translate("PluginFactory", "LMMS plugin %1 does not have a plugin descriptor named %2!")
+				.arg(absPath).arg(descriptorName);
+			return true;
+		}
+	}
+
+	if (pluginDescriptor)
+	{
+		PluginInfo info;
+		info.file = file;
+		info.library = library;
+		info.descriptor = pluginDescriptor;
+		m_pluginInfos << info;
+		m_pluginByName.insert(QString::fromUtf8(pluginDescriptor->name), info);
+
+		auto addSupportedFileTypes =
+			[this](QString supportedFileTypes,
+				const PluginInfo& info,
+				const Plugin::Descriptor::SubPluginFeatures::Key* key = nullptr)
+		{
+			if (!supportedFileTypes.isNull())
+			{
+				for (const QString& ext : supportedFileTypes.split(','))
+				{
+					PluginInfoAndKey infoAndKey;
+					infoAndKey.info = info;
+					infoAndKey.key = key
+						? *key
+						: Plugin::Descriptor::SubPluginFeatures::Key();
+					m_pluginByExt.insert(ext, infoAndKey);
+				}
+			}
+		};
+
+		if (info.descriptor->supportedFileTypes)
+		{
+			addSupportedFileTypes(QString(info.descriptor->supportedFileTypes), info);
+		}
+
+		if (info.descriptor->subPluginFeatures
+			&& info.descriptor->subPluginFeatures->hasAdditionalFileExtensions())
+		{
+			Plugin::Descriptor::SubPluginFeatures::KeyList subPluginKeys;
+			info.descriptor->subPluginFeatures->listSubPluginKeys(
+				info.descriptor,
+				subPluginKeys);
+			for (const Plugin::Descriptor::SubPluginFeatures::Key& key : subPluginKeys)
+			{
+				addSupportedFileTypes(key.additionalFileExtensions(), info, &key);
+			}
+		}
+
+		m_descriptors.insert(info.descriptor->type, info.descriptor);
+	}
+	return true;
+}
+
+bool PluginFactory::discoverNextPluginImpl(QString* loadedName) const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	if (m_allDiscovered) { return false; }
+	if (!m_candidatesScanned) { scanCandidateFiles(); }
+
+	if (!m_incrementalStarted)
+	{
+		// Single pass over all libraries, then one retry pass over only those whose
+		// dependencies (such as libZynAddSubFxCore) were not loaded yet. Support
+		// libraries go first so dependants usually succeed on the first pass.
+		m_pendingFiles = m_candidateFiles.values();
+		std::stable_sort(m_pendingFiles.begin(), m_pendingFiles.end(),
+			[](const QFileInfo& a, const QFileInfo& b)
+			{
+				const auto isSupport = [](const QFileInfo& f)
+				{
+					const QString base = f.baseName();
+					return base.endsWith(QLatin1String("Core"), Qt::CaseInsensitive)
+						|| base.endsWith(QLatin1String("base"), Qt::CaseInsensitive);
+				};
+				const bool sa = isSupport(a);
+				const bool sb = isSupport(b);
+				if (sa != sb) { return sa; }
+				return a.fileName().compare(b.fileName(), Qt::CaseInsensitive) < 0;
+			});
+		m_retryFiles.clear();
+		m_retryPass = false;
+		m_incrementalStarted = true;
+	}
+
+	if (m_pendingFiles.isEmpty() && !m_retryPass && !m_retryFiles.isEmpty())
+	{
+		m_pendingFiles = m_retryFiles;
+		m_retryFiles.clear();
+		m_retryPass = true;
+	}
+
+	if (!m_pendingFiles.isEmpty())
+	{
+		const QFileInfo file = m_pendingFiles.takeFirst();
+		if (loadedName) { *loadedName = file.baseName(); }
+		if (!loadPluginFile(file, m_retryPass) && !m_retryPass)
+		{
+			m_retryFiles.append(file);
+		}
+		if (!m_pendingFiles.isEmpty() || (!m_retryPass && !m_retryFiles.isEmpty())) { return true; }
+	}
+
+	m_allDiscovered = true;
+	m_incrementalStarted = false;
+	m_retryPass = false;
+	m_retryFiles.clear();
+	return false;
+}
+
+bool PluginFactory::discoverNextPlugin(QString* loadedName)
+{
+	return discoverNextPluginImpl(loadedName);
+}
+
+bool PluginFactory::isFullyDiscovered() const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	return m_allDiscovered;
+}
+
+int PluginFactory::discoveryTotal() const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	if (!m_candidatesScanned) { scanCandidateFiles(); }
+	return static_cast<int>(m_candidateFiles.size());
+}
+
+int PluginFactory::discoveryDone() const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	if (m_allDiscovered) { return discoveryTotal(); }
+	if (!m_incrementalStarted) { return 0; }
+	const int remaining = static_cast<int>(m_pendingFiles.size())
+		+ (m_retryPass ? 0 : static_cast<int>(m_retryFiles.size()));
+	return std::max(0, discoveryTotal() - remaining);
+}
+
+Plugin::DescriptorList PluginFactory::discoveredDescriptors(Plugin::Type type) const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	return m_descriptors.values(type);
+}
+
+void PluginFactory::ensureAllDiscovered() const
+{
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	while (discoverNextPluginImpl(nullptr)) {}
+}
+
 Plugin::DescriptorList PluginFactory::descriptors() const
 {
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	ensureAllDiscovered();
 	return m_descriptors.values();
 }
 
 Plugin::DescriptorList PluginFactory::descriptors(Plugin::Type type) const
 {
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	ensureAllDiscovered();
 	return m_descriptors.values(type);
 }
 
 const PluginFactory::PluginInfoList& PluginFactory::pluginInfos() const
 {
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	ensureAllDiscovered();
 	return m_pluginInfos;
 }
 
 PluginFactory::PluginInfoAndKey PluginFactory::pluginSupportingExtension(const QString& ext)
 {
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	ensureAllDiscovered();
 	return m_pluginByExt.value(ext, PluginInfoAndKey());
 }
 
 PluginFactory::PluginInfo PluginFactory::pluginInfo(const char* name) const
 {
-	for (const PluginInfo& info : m_pluginInfos)
+	if (!name || !*name) { return PluginInfo(); }
+
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	const QString nameStr = QString::fromUtf8(name);
+	if (const auto it = m_pluginByName.constFind(nameStr); it != m_pluginByName.constEnd())
 	{
-		if (qstrcmp(info.descriptor->name, name) == 0)
-			return info;
+		return *it;
 	}
+
+	if (!m_allDiscovered)
+	{
+		if (!m_candidatesScanned) { scanCandidateFiles(); }
+
+		// Fast path: load only the matching plugin library on demand instead of
+		// dlopen-ing every plugin in the plugins directory at startup.
+		if (const auto fileIt = m_candidateFilesByName.constFind(nameStr.toLower());
+			fileIt != m_candidateFilesByName.constEnd())
+		{
+			if (!loadPluginFile(*fileIt, false))
+			{
+				preloadSupportLibraries();
+				loadPluginFile(*fileIt, true);
+			}
+			if (const auto it = m_pluginByName.constFind(nameStr); it != m_pluginByName.constEnd())
+			{
+				return *it;
+			}
+		}
+
+		// Fallback for plugins whose internal descriptor name does not match their filename
+		ensureAllDiscovered();
+		if (const auto it = m_pluginByName.constFind(nameStr); it != m_pluginByName.constEnd())
+		{
+			return *it;
+		}
+	}
+
 	return PluginInfo();
 }
 
 QString PluginFactory::errorString(QString pluginName) const
 {
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	ensureAllDiscovered();
 	static QString notfound = qApp->translate("PluginFactory", "Plugin not found.");
 	return m_errors.value(pluginName, notfound);
 }
 
 void PluginFactory::discoverPlugins()
 {
-	DescriptorMap descriptors;
-	PluginInfoList pluginInfos;
+	std::lock_guard<std::recursive_mutex> lock(m_mutex);
+	m_descriptors.clear();
+	m_pluginInfos.clear();
+	m_pluginByName.clear();
 	m_pluginByExt.clear();
+	m_loadedFilePaths.clear();
+	m_errors.clear();
+	m_allDiscovered = false;
+	m_candidatesScanned = false;
+	m_incrementalStarted = false;
+	m_retryPass = false;
+	m_pendingFiles.clear();
+	m_retryFiles.clear();
 
-	QSet<QFileInfo> files;
-	for (const QString& searchPath : QDir::searchPaths("plugins"))
-	{
-		auto discoveredPluginList = QDir(searchPath).entryInfoList(nameFilters);
-		files.unite(QSet<QFileInfo>(discoveredPluginList.begin(), discoveredPluginList.end()));
-	}
-
-	// Apply any plugin filters from environment LMMS_EXCLUDE_PLUGINS
-	filterPlugins(files);
-
-	// Cheap dependency handling: zynaddsubfx needs ZynAddSubFxCore. By loading
-	// all libraries twice we ensure that libZynAddSubFxCore is found.
-	for (const QFileInfo& file : files)
-	{
-		QLibrary(file.absoluteFilePath()).load();
-	}
-
-	for (const QFileInfo& file : files)
-	{
-		auto library = std::make_shared<QLibrary>(file.absoluteFilePath());
-		if (! library->load()) {
-			m_errors[file.baseName()] = library->errorString();
-			qWarning("%s", library->errorString().toLocal8Bit().data());
-			continue;
-		}
-
-		Plugin::Descriptor* pluginDescriptor = nullptr;
-		if (library->resolve("lmms_plugin_main"))
-		{
-			QString descriptorName = file.baseName() + "_plugin_descriptor";
-			if( descriptorName.left(3) == "lib" )
-			{
-				descriptorName = descriptorName.mid(3);
-			}
-
-			pluginDescriptor = reinterpret_cast<Plugin::Descriptor*>(library->resolve(descriptorName.toUtf8().constData()));
-			if(pluginDescriptor == nullptr)
-			{
-				qWarning() << qApp->translate("PluginFactory", "LMMS plugin %1 does not have a plugin descriptor named %2!").
-							  arg(file.absoluteFilePath()).arg(descriptorName);
-				continue;
-			}
-		}
-
-		if(pluginDescriptor)
-		{
-			PluginInfo info;
-			info.file = file;
-			info.library = library;
-			info.descriptor = pluginDescriptor;
-			pluginInfos << info;
-
-			auto addSupportedFileTypes =
-				[this](QString supportedFileTypes,
-					const PluginInfo& info,
-					const Plugin::Descriptor::SubPluginFeatures::Key* key = nullptr)
-			{
-				if(!supportedFileTypes.isNull())
-				{
-					for (const QString& ext : supportedFileTypes.split(','))
-					{
-						//qDebug() << "Plugin " << info.name()
-						//	<< "supports" << ext;
-						PluginInfoAndKey infoAndKey;
-						infoAndKey.info = info;
-						infoAndKey.key = key
-							? *key
-							: Plugin::Descriptor::SubPluginFeatures::Key();
-						m_pluginByExt.insert(ext, infoAndKey);
-					}
-				}
-			};
-
-			if (info.descriptor->supportedFileTypes)
-				addSupportedFileTypes(QString(info.descriptor->supportedFileTypes), info);
-
-			if (info.descriptor->subPluginFeatures)
-			{
-				Plugin::Descriptor::SubPluginFeatures::KeyList
-					subPluginKeys;
-				info.descriptor->subPluginFeatures->listSubPluginKeys(
-					info.descriptor,
-					subPluginKeys);
-				for(const Plugin::Descriptor::SubPluginFeatures::Key& key
-					: subPluginKeys)
-				{
-					addSupportedFileTypes(key.additionalFileExtensions(), info, &key);
-				}
-			}
-
-			descriptors.insert(info.descriptor->type, info.descriptor);
-		}
-	}
-
-	m_pluginInfos = pluginInfos;
-	m_descriptors = descriptors;
+	scanCandidateFiles();
+	ensureAllDiscovered();
 }
 
 // Builds QList<QRegularExpression> based on environment variable envVar

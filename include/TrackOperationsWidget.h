@@ -52,7 +52,7 @@ public:
 
 	TrackGrip* getTrackGrip() const { return m_trackGrip; }
 	QPushButton* getTrackOpsButton() const { return m_trackOps; }
-	QMenu* getTrackOpsMenu() const { return m_toMenu; }
+	QMenu* getTrackOpsMenu();
 
 protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
@@ -96,7 +96,7 @@ private:
 
 	TrackGrip* m_trackGrip;
 	QPushButton * m_trackOps;
-	QMenu* m_toMenu;
+	QMenu* m_toMenu = nullptr;
 	QElapsedTimer m_lastGearClick;
 	AutomatableButton* m_muteBtn;
 	AutomatableButton* m_soloBtn;

@@ -144,8 +144,7 @@ void ProjectNotes::setupActions()
 
 	m_comboFont = new QComboBox( tb );
 	m_comboFont->setEditable( true );
-	QFontDatabase db;
-	m_comboFont->addItems( db.families() );
+	// Defer QFontDatabase::families() (expensive Fontconfig scan) until the window is actually shown.
 
 	connect(m_comboFont, &QComboBox::textActivated, m_edit, &QTextEdit::setFontFamily);
 
@@ -153,11 +152,9 @@ void ProjectNotes::setupActions()
 
 	m_comboSize = new QComboBox( tb );
 	m_comboSize->setEditable( true );
-	QList<int> sizes = db.standardSizes();
-	QList<int>::Iterator it = sizes.begin();
-	for ( ; it != sizes.end(); ++it )
+	for (int size : QFontDatabase::standardSizes())
 	{
-		m_comboSize->addItem( QString::number( *it ) );
+		m_comboSize->addItem( QString::number( size ) );
 	}
 
 	connect(m_comboSize, &QComboBox::textActivated, this, &ProjectNotes::textSize);
@@ -238,6 +235,21 @@ void ProjectNotes::setupActions()
 	tb->addAction( m_actionAlignJustify );
 
 	tb->addAction( m_actionTextColor );
+}
+
+
+
+
+void ProjectNotes::showEvent(QShowEvent* event)
+{
+	if (!m_fontsPopulated)
+	{
+		m_fontsPopulated = true;
+		const QString currentFamily = m_comboFont->lineEdit()->text();
+		m_comboFont->addItems(QFontDatabase().families());
+		m_comboFont->lineEdit()->setText(currentFamily);
+	}
+	QMainWindow::showEvent(event);
 }
 
 

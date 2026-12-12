@@ -26,10 +26,15 @@
 #include "Oscillator.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <future>
+#include <mutex>
 #if !defined(__MINGW32__) && !defined(__MINGW64__)
 	#include <thread>
 #endif
 #include <numbers>
+#include <vector>
 
 #include "Engine.h"
 #include "AudioEngine.h"
@@ -42,14 +47,60 @@ namespace lmms
 {
 
 
+namespace
+{
+
+std::atomic<bool> s_waveTablesReady{false};
+std::mutex s_initMutex;
+std::mutex s_fftMutex;
+std::future<void> s_initFuture;
+
+} // namespace
+
 void Oscillator::waveTableInit()
 {
+	if (s_waveTablesReady.load(std::memory_order_acquire)) { return; }
+
+	std::lock_guard<std::mutex> lock(s_initMutex);
+	if (s_waveTablesReady.load(std::memory_order_relaxed)) { return; }
+
+	if (s_initFuture.valid())
+	{
+		s_initFuture.get();
+		return;
+	}
+
 	createFFTPlans();
 	generateWaveTables();
-	// The oscillator FFT plans remain throughout the application lifecycle
-	// due to being expensive to create, and being used whenever a userwave form is changed
-	// deleted in main.cpp main()
+	s_waveTablesReady.store(true, std::memory_order_release);
+}
 
+void Oscillator::waveTableInitAsync()
+{
+	if (s_waveTablesReady.load(std::memory_order_acquire)) { return; }
+
+	std::lock_guard<std::mutex> lock(s_initMutex);
+	if (s_waveTablesReady.load(std::memory_order_relaxed) || s_initFuture.valid()) { return; }
+
+#if !defined(__MINGW32__) && !defined(__MINGW64__)
+	s_initFuture = std::async(std::launch::async, [] {
+		createFFTPlans();
+		generateWaveTables();
+		s_waveTablesReady.store(true, std::memory_order_release);
+	});
+#else
+	createFFTPlans();
+	generateWaveTables();
+	s_waveTablesReady.store(true, std::memory_order_release);
+#endif
+}
+
+void Oscillator::ensureWaveTablesInitialized()
+{
+	if (!s_waveTablesReady.load(std::memory_order_acquire))
+	{
+		waveTableInit();
+	}
 }
 
 Oscillator::Oscillator(const IntModel *wave_shape_model,
@@ -72,6 +123,7 @@ Oscillator::Oscillator(const IntModel *wave_shape_model,
 	m_useWaveTable(false),
 	m_isModulator(false)
 {
+	ensureWaveTablesInitialized();
 }
 
 
@@ -190,18 +242,50 @@ void Oscillator::generateFromFFT(int bands, sample_t* table)
 
 std::unique_ptr<OscillatorConstants::waveform_t> Oscillator::generateAntiAliasUserWaveTable(const SampleBuffer* sampleBuffer)
 {
+	ensureWaveTablesInitialized();
+	std::lock_guard<std::mutex> fftLock(s_fftMutex);
+
+	constexpr int kLen = OscillatorConstants::WAVETABLE_LENGTH;
+	constexpr int kSpecBins = kLen / 2 + 1;
+	for (int j = 0; j < kLen; ++j)
+	{
+		s_sampleBuffer[j] = Oscillator::userWaveSample(
+			sampleBuffer, static_cast<float>(j) / kLen);
+	}
+	fftwf_execute(s_fftPlan);
+
+	std::array<std::array<float, 2>, kSpecBins> baseSpec;
+	for (int k = 0; k < kSpecBins; ++k)
+	{
+		baseSpec[k][0] = s_specBuf[k][0];
+		baseSpec[k][1] = s_specBuf[k][1];
+	}
+
 	auto userAntiAliasWaveTable = std::make_unique<OscillatorConstants::waveform_t>();
+	int prevBands = -1;
 	for (int i = 0; i < OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT; ++i)
 	{
-		// TODO: This loop seems to be doing the same thing for each iteration of the outer loop,
-		// and could probably be moved out of it
-		for (int j = 0; j < OscillatorConstants::WAVETABLE_LENGTH; ++j)
+		const int bands = std::min(static_cast<int>(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(i)), kLen / 2);
+		if (bands == prevBands && i > 0)
 		{
-			s_sampleBuffer[j] = Oscillator::userWaveSample(
-				sampleBuffer, static_cast<float>(j) / OscillatorConstants::WAVETABLE_LENGTH);
+			(*userAntiAliasWaveTable)[i] = (*userAntiAliasWaveTable)[i - 1];
+			continue;
 		}
-		fftwf_execute(s_fftPlan);
-		Oscillator::generateFromFFT(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(i), (*userAntiAliasWaveTable)[i].data());
+		prevBands = bands;
+
+		const int keep = std::min(bands + 1, kSpecBins);
+		for (int k = 0; k < keep; ++k)
+		{
+			s_specBuf[k][0] = baseSpec[k][0];
+			s_specBuf[k][1] = baseSpec[k][1];
+		}
+		for (int k = keep; k < kSpecBins; ++k)
+		{
+			s_specBuf[k][0] = 0.0f;
+			s_specBuf[k][1] = 0.0f;
+		}
+		fftwf_execute(s_ifftPlan);
+		normalize(s_sampleBuffer.data(), (*userAntiAliasWaveTable)[i].data(), kLen, 2 * kLen + 1);
 	}
 
 	return userAntiAliasWaveTable;
@@ -213,18 +297,22 @@ sample_t Oscillator::s_waveTables
 	[Oscillator::NumWaveShapeTables]
 	[OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT]
 	[OscillatorConstants::WAVETABLE_LENGTH];
-fftwf_plan Oscillator::s_fftPlan;
-fftwf_plan Oscillator::s_ifftPlan;
-fftwf_complex * Oscillator::s_specBuf;
+fftwf_plan Oscillator::s_fftPlan = nullptr;
+fftwf_plan Oscillator::s_ifftPlan = nullptr;
+fftwf_complex * Oscillator::s_specBuf = nullptr;
 std::array<float, OscillatorConstants::WAVETABLE_LENGTH> Oscillator::s_sampleBuffer;
 
 
 
 void Oscillator::createFFTPlans()
 {
+	if (s_specBuf != nullptr) { return; }
+	// Use FFTW_ESTIMATE instead of FFTW_MEASURE: WAVETABLE_LENGTH (2446 = 2 * 1223)
+	// has a large prime factor, so FFTW_MEASURE spends >200ms benchmarking plans at
+	// every startup to save fractions of a millisecond across ~150 total executions.
 	Oscillator::s_specBuf = ( fftwf_complex * ) fftwf_malloc( ( OscillatorConstants::WAVETABLE_LENGTH * 2 + 1 ) * sizeof( fftwf_complex ) );
-	Oscillator::s_fftPlan = fftwf_plan_dft_r2c_1d(OscillatorConstants::WAVETABLE_LENGTH, s_sampleBuffer.data(), s_specBuf, FFTW_MEASURE );
-	Oscillator::s_ifftPlan = fftwf_plan_dft_c2r_1d(OscillatorConstants::WAVETABLE_LENGTH, s_specBuf, s_sampleBuffer.data(), FFTW_MEASURE);
+	Oscillator::s_fftPlan = fftwf_plan_dft_r2c_1d(OscillatorConstants::WAVETABLE_LENGTH, s_sampleBuffer.data(), s_specBuf, FFTW_ESTIMATE);
+	Oscillator::s_ifftPlan = fftwf_plan_dft_c2r_1d(OscillatorConstants::WAVETABLE_LENGTH, s_specBuf, s_sampleBuffer.data(), FFTW_ESTIMATE);
 	// initialize s_specBuf content to zero, since the values are used in a condition inside generateFromFFT()
 	for (int i = 0; i < OscillatorConstants::WAVETABLE_LENGTH * 2 + 1; i++)
 	{
@@ -235,86 +323,212 @@ void Oscillator::createFFTPlans()
 
 void Oscillator::destroyFFTPlans()
 {
-	fftwf_destroy_plan(s_fftPlan);
-	fftwf_destroy_plan(s_ifftPlan);
-	fftwf_free(s_specBuf);
+	std::lock_guard<std::mutex> lock(s_initMutex);
+	if (s_initFuture.valid())
+	{
+		s_initFuture.wait();
+		s_initFuture = std::future<void>{};
+	}
+	if (s_fftPlan)
+	{
+		fftwf_destroy_plan(s_fftPlan);
+		s_fftPlan = nullptr;
+	}
+	if (s_ifftPlan)
+	{
+		fftwf_destroy_plan(s_ifftPlan);
+		s_ifftPlan = nullptr;
+	}
+	if (s_specBuf)
+	{
+		fftwf_free(s_specBuf);
+		s_specBuf = nullptr;
+	}
+	s_waveTablesReady.store(false, std::memory_order_release);
 }
 
 void Oscillator::generateWaveTables()
 {
-	// Generate tables for simple shaped (constructed by summing sine waves).
-	// Start from the table that contains the least number of bands, and re-use each table in the following
-	// iteration, adding more bands in each step and avoiding repeated computation of earlier bands.
-	using generator_t = void (*)(int, sample_t*, int);
-	auto simpleGen = [](WaveShape shape, generator_t generator)
+	using namespace std::numbers;
+	constexpr int kLen = OscillatorConstants::WAVETABLE_LENGTH;
+	constexpr int kHalf = kLen / 2;
+	constexpr int kBandCount = OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT;
+
+	// Generate Saw using Chebyshev trigonometric recurrence + odd symmetry around N/2.
+	// Since sin(2*pi*n*(i/N - 0.5)) * (-1)^(n+1) == -sin(2*pi*n*i/N), each harmonic n
+	// contributes (-2 / (pi * n)) * sin(n * theta_i), with table[0] = table[N/2] = 0
+	// and table[N - i] = -table[i].
+	auto generateSawAll = []()
 	{
-		const int shapeID = static_cast<std::size_t>(shape) - FirstWaveShapeTable;
-		int lastBands = 0;
+		constexpr int shapeID = static_cast<std::size_t>(WaveShape::Saw) - FirstWaveShapeTable;
+		constexpr double invHalfPi = 2.0 / pi_v<double>;
 
-		// Clear the first wave table
-		std::fill(
-		    std::begin(s_waveTables[shapeID][OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT - 1]),
-		    std::end(s_waveTables[shapeID][OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT - 1]),
-		    0.f);
+		std::array<double, kHalf> twoCos;
+		std::array<double, kHalf> sPrev;
+		std::array<double, kHalf> sCurr;
+		std::array<double, kHalf> accum{};
 
-		for (int i = OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT - 1; i >= 0; i--)
+		for (int i = 1; i < kHalf; ++i)
 		{
-			const int bands = OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(i);
-			generator(bands, s_waveTables[shapeID][i], lastBands + 1);
-			lastBands = bands;
-			if (i)
+			const double theta = (2.0 * pi_v<double> * i) / kLen;
+			twoCos[i] = 2.0 * std::cos(theta);
+			sPrev[i] = 0.0;
+			sCurr[i] = std::sin(theta);
+		}
+
+		int nextHarmonic = 1;
+		for (int bandIdx = kBandCount - 1; bandIdx >= 0; --bandIdx)
+		{
+			const int bands = static_cast<int>(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(bandIdx));
+			for (; nextHarmonic <= bands; ++nextHarmonic)
 			{
-				std::copy(
-					s_waveTables[shapeID][i],
-					s_waveTables[shapeID][i] + OscillatorConstants::WAVETABLE_LENGTH,
-					s_waveTables[shapeID][i - 1]);
+				const double amp = -invHalfPi / static_cast<double>(nextHarmonic);
+				for (int i = 1; i < kHalf; ++i)
+				{
+					const double sc = sCurr[i];
+					accum[i] += amp * sc;
+					const double sn = twoCos[i] * sc - sPrev[i];
+					sPrev[i] = sc;
+					sCurr[i] = sn;
+				}
+			}
+
+			sample_t* dst = s_waveTables[shapeID][bandIdx];
+			dst[0] = 0.0f;
+			dst[kHalf] = 0.0f;
+			for (int i = 1; i < kHalf; ++i)
+			{
+				const auto v = static_cast<sample_t>(accum[i]);
+				dst[i] = v;
+				dst[kLen - i] = -v;
 			}
 		}
 	};
 
-	// FFT-based wave shapes: make standard wave table without band limit, convert to frequency domain, remove bands
-	// above maximum frequency and convert back to time domain.
+	// Generate Square and Triangle together in a single odd-harmonic pass (n = 1, 3, 5, ...)
+	// using Chebyshev recurrence with step 2*theta_i and odd symmetry around N/2.
+	auto generateOddHarmonicsAll = []()
+	{
+		constexpr int sqrID = static_cast<std::size_t>(WaveShape::Square) - FirstWaveShapeTable;
+		constexpr int triID = static_cast<std::size_t>(WaveShape::Triangle) - FirstWaveShapeTable;
+		constexpr double sqrScale = 4.0 / pi_v<double>;
+		constexpr double triScale = 8.0 / (pi_v<double> * pi_v<double>);
+
+		std::array<double, kHalf> twoCos2;
+		std::array<double, kHalf> sPrev;
+		std::array<double, kHalf> sCurr;
+		std::array<double, kHalf> sqrAccum{};
+		std::array<double, kHalf> triAccum{};
+
+		for (int i = 1; i < kHalf; ++i)
+		{
+			const double theta = (2.0 * pi_v<double> * i) / kLen;
+			const double s1 = std::sin(theta);
+			twoCos2[i] = 2.0 * std::cos(2.0 * theta);
+			sPrev[i] = -s1; // sin(-theta)
+			sCurr[i] = s1;  // sin(+theta)
+		}
+
+		int nextHarmonic = 1;
+		for (int bandIdx = kBandCount - 1; bandIdx >= 0; --bandIdx)
+		{
+			const int bands = static_cast<int>(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(bandIdx));
+			for (; nextHarmonic <= bands; nextHarmonic += 2)
+			{
+				const double n = static_cast<double>(nextHarmonic);
+				const double sqrAmp = sqrScale / n;
+				const double triAmp = ((nextHarmonic & 2) ? -triScale : triScale) / (n * n);
+				for (int i = 1; i < kHalf; ++i)
+				{
+					const double sc = sCurr[i];
+					sqrAccum[i] += sqrAmp * sc;
+					triAccum[i] += triAmp * sc;
+					const double sn = twoCos2[i] * sc - sPrev[i];
+					sPrev[i] = sc;
+					sCurr[i] = sn;
+				}
+			}
+
+			sample_t* sqrDst = s_waveTables[sqrID][bandIdx];
+			sample_t* triDst = s_waveTables[triID][bandIdx];
+			sqrDst[0] = 0.0f;
+			sqrDst[kHalf] = 0.0f;
+			triDst[0] = 0.0f;
+			triDst[kHalf] = 0.0f;
+			for (int i = 1; i < kHalf; ++i)
+			{
+				const auto sv = static_cast<sample_t>(sqrAccum[i]);
+				const auto tv = static_cast<sample_t>(triAccum[i]);
+				sqrDst[i] = sv;
+				sqrDst[kLen - i] = -sv;
+				triDst[i] = tv;
+				triDst[kLen - i] = -tv;
+			}
+		}
+	};
+
+	// FFT-based wave shapes: compute the forward FFT ONCE per waveform, then filter & IFFT
+	// only for distinct band counts (skipping duplicates when bands saturates at N/2).
 	auto fftGen = []()
 	{
-		// Generate moogSaw tables
-		for (int i = 0; i < OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT; ++i)
-		{
-			for (int i = 0; i < OscillatorConstants::WAVETABLE_LENGTH; ++i)
-			{
-				Oscillator::s_sampleBuffer[i] = moogSawSample((float)i / (float)OscillatorConstants::WAVETABLE_LENGTH);
-			}
-			fftwf_execute(s_fftPlan);
-			generateFromFFT(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(i), s_waveTables[static_cast<std::size_t>(WaveShape::MoogSaw) - FirstWaveShapeTable][i]);
-		}
+		constexpr int kSpecBins = kLen / 2 + 1;
+		std::array<std::array<float, 2>, kSpecBins> baseSpec;
 
-		// Generate exponential tables
-		for (int i = 0; i < OscillatorConstants::WAVE_TABLES_PER_WAVEFORM_COUNT; ++i)
+		auto buildFromSampleFn = [&](WaveShape shape, auto sampleFn)
 		{
-			for (int i = 0; i < OscillatorConstants::WAVETABLE_LENGTH; ++i)
+			const int shapeID = static_cast<std::size_t>(shape) - FirstWaveShapeTable;
+			for (int j = 0; j < kLen; ++j)
 			{
-				s_sampleBuffer[i] = expSample((float)i / (float)OscillatorConstants::WAVETABLE_LENGTH);
+				s_sampleBuffer[j] = sampleFn(static_cast<float>(j) / static_cast<float>(kLen));
 			}
 			fftwf_execute(s_fftPlan);
-			generateFromFFT(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(i), s_waveTables[static_cast<std::size_t>(WaveShape::Exponential) - FirstWaveShapeTable][i]);
-		}
+			for (int k = 0; k < kSpecBins; ++k)
+			{
+				baseSpec[k][0] = s_specBuf[k][0];
+				baseSpec[k][1] = s_specBuf[k][1];
+			}
+
+			int prevBands = -1;
+			for (int i = 0; i < kBandCount; ++i)
+			{
+				const int bands = std::min(static_cast<int>(OscillatorConstants::MAX_FREQ / freqFromWaveTableBand(i)), static_cast<int>(kHalf));
+				if (bands == prevBands && i > 0)
+				{
+					std::copy(s_waveTables[shapeID][i - 1], s_waveTables[shapeID][i - 1] + kLen, s_waveTables[shapeID][i]);
+					continue;
+				}
+				prevBands = bands;
+
+				const int keep = std::min(bands + 1, kSpecBins);
+				for (int k = 0; k < keep; ++k)
+				{
+					s_specBuf[k][0] = baseSpec[k][0];
+					s_specBuf[k][1] = baseSpec[k][1];
+				}
+				for (int k = keep; k < kSpecBins; ++k)
+				{
+					s_specBuf[k][0] = 0.0f;
+					s_specBuf[k][1] = 0.0f;
+				}
+				fftwf_execute(s_ifftPlan);
+				normalize(s_sampleBuffer.data(), s_waveTables[shapeID][i], kLen, 2 * kLen + 1);
+			}
+		};
+
+		std::lock_guard<std::mutex> fftLock(s_fftMutex);
+		buildFromSampleFn(WaveShape::MoogSaw, moogSawSample);
+		buildFromSampleFn(WaveShape::Exponential, expSample);
 	};
 
-// TODO: Mingw compilers currently do not support std::thread. There are some 3rd-party workarounds available,
-// but since threading is not essential in this case, it is easier and more reliable to simply generate
-// the wavetables serially. Remove the the check and #else branch once std::thread is well supported.
 #if !defined(__MINGW32__) && !defined(__MINGW64__)
-	std::thread sawThread(simpleGen, WaveShape::Saw, generateSawWaveTable);
-	std::thread squareThread(simpleGen, WaveShape::Square, generateSquareWaveTable);
-	std::thread triangleThread(simpleGen, WaveShape::Triangle, generateTriangleWaveTable);
-	std::thread fftThread(fftGen);
+	std::thread sawThread(generateSawAll);
+	std::thread oddThread(generateOddHarmonicsAll);
+	fftGen();
 	sawThread.join();
-	squareThread.join();
-	triangleThread.join();
-	fftThread.join();
+	oddThread.join();
 #else
-	simpleGen(WaveShape::Saw, generateSawWaveTable);
-	simpleGen(WaveShape::Square, generateSquareWaveTable);
-	simpleGen(WaveShape::Triangle, generateTriangleWaveTable);
+	generateSawAll();
+	generateOddHarmonicsAll();
 	fftGen();
 #endif
 }

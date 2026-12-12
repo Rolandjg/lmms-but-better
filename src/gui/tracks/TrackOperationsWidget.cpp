@@ -67,11 +67,6 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	setToolTip(tr("Press <%1> while clicking on move-grip "
 				"to begin a new drag'n'drop action." ).arg(UI_COPY_KEY) );
 
-	m_toMenu = new QMenu(this);
-	connect( m_toMenu, SIGNAL(aboutToShow()), this, SLOT(updateMenu()));
-	m_toMenu->installEventFilter(this);
-
-
 	setObjectName( "automationEnabled" );
 
 	auto layout = new QHBoxLayout(this);
@@ -282,9 +277,21 @@ void TrackOperationsWidget::resetClipColors()
 }
 
 
+QMenu* TrackOperationsWidget::getTrackOpsMenu()
+{
+	if (!m_toMenu)
+	{
+		m_toMenu = new QMenu(this);
+		connect(m_toMenu, SIGNAL(aboutToShow()), this, SLOT(updateMenu()));
+		m_toMenu->installEventFilter(this);
+	}
+	return m_toMenu;
+}
+
+
 bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
 {
-	if (watched == m_toMenu
+	if (m_toMenu && watched == m_toMenu
 		&& (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
 	{
 		auto* me = static_cast<QMouseEvent*>(event);
@@ -311,7 +318,7 @@ bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
 		if (me->button() == Qt::LeftButton && trackSupportsEffects(m_trackView->getTrack()))
 		{
 			m_lastGearClick.invalidate();
-			if (m_toMenu->isVisible()) { m_toMenu->close(); }
+			if (m_toMenu && m_toMenu->isVisible()) { m_toMenu->close(); }
 			QTimer::singleShot(0, this, &TrackOperationsWidget::quickAddEffect);
 			return true;
 		}
@@ -323,7 +330,7 @@ bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
 void TrackOperationsWidget::openTrackOpsMenu()
 {
 	m_lastGearClick.restart();
-	m_toMenu->popup(m_trackOps->mapToGlobal(QPoint(0, m_trackOps->height())));
+	getTrackOpsMenu()->popup(m_trackOps->mapToGlobal(QPoint(0, m_trackOps->height())));
 }
 
 
@@ -341,7 +348,7 @@ void TrackOperationsWidget::quickAddEffect()
 
 void TrackOperationsWidget::updateMenu()
 {
-	QMenu * toMenu = m_toMenu;
+	QMenu * toMenu = getTrackOpsMenu();
 	toMenu->clear();
 	auto track = m_trackView->getTrack();
 	bool addedQuickActions = false;

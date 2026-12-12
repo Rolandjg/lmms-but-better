@@ -26,11 +26,14 @@
 #define LMMS_PLUGIN_FACTORY_H
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include <QFileInfo>
+#include <QHash>
 #include <QList>
+#include <QSet>
 #include <QString>
 
 #include "lmms_export.h"
@@ -91,17 +94,47 @@ public:
 	/// It can be retrieved by calling this function.
 	QString errorString(QString pluginName) const;
 
+	/// Incremental discovery: loads at most one pending plugin library and returns
+	/// true if more work remains. Lets callers spread discovery over several event
+	/// loop iterations (with progress feedback) instead of blocking the UI.
+	/// \param loadedName receives the base name of the library that was processed
+	bool discoverNextPlugin(QString* loadedName = nullptr);
+	bool isFullyDiscovered() const;
+	//! Number of plugin libraries processed so far / found in total
+	int discoveryDone() const;
+	int discoveryTotal() const;
+	/// Descriptors discovered so far, without triggering any further discovery
+	Plugin::DescriptorList discoveredDescriptors(Plugin::Type type) const;
+
 public slots:
 	void discoverPlugins();
 
 private:
-	DescriptorMap m_descriptors;
-	PluginInfoList m_pluginInfos;
+	void scanCandidateFiles() const;
+	void ensureAllDiscovered() const;
+	bool loadPluginFile(const QFileInfo& file, bool recordError) const;
+	void preloadSupportLibraries() const;
 
-	QMap<QString, PluginInfoAndKey> m_pluginByExt;
+	mutable std::recursive_mutex m_mutex;
+	mutable bool m_candidatesScanned = false;
+	mutable bool m_allDiscovered = false;
+	mutable bool m_incrementalStarted = false;
+	mutable bool m_retryPass = false;
+	mutable QList<QFileInfo> m_pendingFiles;
+	mutable QList<QFileInfo> m_retryFiles;
+	bool discoverNextPluginImpl(QString* loadedName) const;
+	mutable QSet<QFileInfo> m_candidateFiles;
+	mutable QHash<QString, QFileInfo> m_candidateFilesByName;
+	mutable QSet<QString> m_loadedFilePaths;
+
+	mutable DescriptorMap m_descriptors;
+	mutable PluginInfoList m_pluginInfos;
+	mutable QHash<QString, PluginInfo> m_pluginByName;
+
+	mutable QMap<QString, PluginInfoAndKey> m_pluginByExt;
 	std::vector<std::string> m_garbage; //!< cleaned up at destruction
 
-	QHash<QString, QString> m_errors;
+	mutable QHash<QString, QString> m_errors;
 
 	static std::unique_ptr<PluginFactory> s_instance;
 

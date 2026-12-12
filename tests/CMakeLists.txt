@@ -46,6 +46,7 @@ set(LMMS_TESTS
 	src/gui/SampleMapWindowTest.cpp
 	src/gui/AudioRecorderWindowTest.cpp
 	src/gui/TrackQuickActionsTest.cpp
+	src/gui/PluginBrowserTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -242,6 +243,11 @@ set_tests_properties(AudioRecorderWindowTest PROPERTIES
 
 set_target_properties(TrackQuickActionsTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(TrackQuickActionsTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
+set_target_properties(PluginBrowserTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(PluginBrowserTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 

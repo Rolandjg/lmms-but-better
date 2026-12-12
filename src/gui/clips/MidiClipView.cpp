@@ -70,8 +70,8 @@ MidiClipView::MidiClipView( MidiClip* clip, TrackView* parent ) :
 	// TODO if this option is ever added to the GUI, rename it to legacysepattern
 	m_legacySEPattern(ConfigManager::inst()->value("ui", "legacysebb", "0").toInt())
 {
-	connect( getGUI()->pianoRoll(), SIGNAL(currentMidiClipChanged()),
-			this, SLOT(update()));
+	connect( getGUI(), &GuiApplication::currentMidiClipChanged,
+			this, qOverload<>(&MidiClipView::update));
 	update();
 
 	setStyle( QApplication::style() );
@@ -489,9 +489,9 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 		Engine::getSong()->setModified();
 		update();
 
-		if( getGUI()->pianoRoll()->currentMidiClip() == m_clip )
+		if( auto* pr = getGUI()->pianoRollIfCreated(); pr && pr->currentMidiClip() == m_clip )
 		{
-			getGUI()->pianoRoll()->update();
+			pr->update();
 		}
 	}
 	else
@@ -594,7 +594,8 @@ void MidiClipView::paintEvent( QPaintEvent * )
 
 	QColor c;
 	bool const muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
-	bool current = getGUI()->pianoRoll()->currentMidiClip() == m_clip;
+	auto* pr = getGUI()->pianoRollIfCreated();
+	bool current = pr && pr->currentMidiClip() == m_clip;
 	bool beatClip = m_clip->m_clipType == MidiClip::Type::BeatClip;
 
 	if( beatClip )

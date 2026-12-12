@@ -30,6 +30,7 @@
 #include <QLibrary>
 #include <QList>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <cmath>
 
@@ -64,14 +65,30 @@ LadspaManager::LadspaManager()
 	ladspaDirectories.push_back( "/Library/Audio/Plug-Ins/LADSPA" );
 #endif
 
+	QSet<QString> visitedDirs;
+	QSet<QString> visitedFiles;
+#ifdef LMMS_BUILD_WIN32
+	const QStringList nameFilters{QStringLiteral("*.dll")};
+#else
+	const QStringList nameFilters{QStringLiteral("*.so")};
+#endif
+
 	for (const auto& ladspaDirectory : ladspaDirectories)
 	{
 		// Skip empty entries as QDir will interpret it as the working directory
 		if (ladspaDirectory.isEmpty()) { continue; }
 		QDir directory(ladspaDirectory);
-		QFileInfoList list = directory.entryInfoList();
+		if (!directory.exists()) { continue; }
+		const QString canonicalDir = directory.canonicalPath();
+		if (canonicalDir.isEmpty() || visitedDirs.contains(canonicalDir)) { continue; }
+		visitedDirs.insert(canonicalDir);
+
+		const QFileInfoList list = directory.entryInfoList(nameFilters, QDir::Files | QDir::Readable);
 		for (const auto& f : list)
 		{
+			const QString canonicalFile = f.canonicalFilePath();
+			if (canonicalFile.isEmpty() || visitedFiles.contains(canonicalFile)) { continue; }
+
 			bool exclude = false;
 			for (const auto& pattern : excludePatterns) {
 				if (pattern.match(f.filePath()).hasMatch()) {
@@ -80,18 +97,13 @@ LadspaManager::LadspaManager()
 				}
 			}
 
-			if (exclude || !f.isFile() || f.fileName().right(3).toLower() !=
-#ifdef LMMS_BUILD_WIN32
-													"dll"
-#else
-				 									".so"
-#endif
-								)
+			if (exclude)
 			{
 				continue;
 			}
+			visitedFiles.insert(canonicalFile);
 
-			QLibrary plugin_lib( f.absoluteFilePath() );
+			QLibrary plugin_lib(canonicalFile);
 
 			if( plugin_lib.load() == true )
 			{

@@ -754,4 +754,107 @@ gui::ClipView * SampleClip::createView( gui::TrackView * _tv )
 }
 
 
+
+
+bool SampleClip::isUnmodifiedFile() const
+{
+	return !sampleFile().isEmpty()
+		&& !m_sample.reversed()
+		&& m_stretchRatio == 1.0
+		&& m_resampleRatio == 1.0
+		&& startTimeOffset() == 0
+		&& length() == sampleLength()
+		&& m_sample.amplification() == 1.f
+		&& m_fadeIn == 0
+		&& m_fadeOut == 0;
+}
+
+
+
+
+std::shared_ptr<const SampleBuffer> SampleClip::renderClipBuffer() const
+{
+	const auto& buffer = m_sample.buffer();
+	if (!buffer || buffer->empty()) { return SampleBuffer::emptyBuffer(); }
+
+	const auto sampleRate = m_sample.sampleRate();
+	const auto framesPerTick = Engine::framesPerTick(sampleRate);
+	const auto size = static_cast<long>(buffer->size());
+	const long clipFrames = std::max<long>(1, std::lround(length() * framesPerTick));
+	const long offsetFrames = std::lround(-startTimeOffset() * framesPerTick);
+
+	long first = offsetFrames;
+	long last = first + clipFrames;
+	if (m_sample.reversed())
+	{
+		first = size - last;
+		last = size - offsetFrames;
+	}
+	first = std::clamp(first, 0l, size);
+	last = std::clamp(last, first, size);
+	if (first >= last) { return SampleBuffer::emptyBuffer(); }
+
+	const auto count = static_cast<std::size_t>(last - first);
+	std::vector<SampleFrame> frames(count);
+	const float clipGain = m_sample.amplification();
+	const float fadeInFrames = static_cast<float>(m_fadeIn * framesPerTick);
+	const float fadeOutFrames = static_cast<float>(m_fadeOut * framesPerTick);
+	const float totalFrames = static_cast<float>(count);
+	const bool reversed = m_sample.reversed();
+
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const auto srcIdx = reversed
+			? static_cast<std::size_t>(last - 1 - static_cast<long>(i))
+			: static_cast<std::size_t>(first + static_cast<long>(i));
+		const float env = clipGain * fadeGain(static_cast<float>(i), totalFrames, fadeInFrames, fadeOutFrames);
+		frames[i] = buffer->data()[srcIdx] * env;
+	}
+
+	return std::make_shared<SampleBuffer>(std::move(frames), sampleRate);
+}
+
+
+
+
+QString SampleClip::encodeSampleDragData() const
+{
+	const auto rendered = renderClipBuffer();
+	if (!rendered || rendered->empty()) { return {}; }
+
+	QString displayName = name();
+	if (displayName.isEmpty() && !sampleFile().isEmpty())
+	{
+		displayName = PathUtil::cleanName(sampleFile());
+	}
+
+	QDomDocument doc;
+	QDomElement elem = doc.createElement(QStringLiteral("sampleclipdata"));
+	elem.setAttribute(QStringLiteral("name"), displayName);
+	elem.setAttribute(QStringLiteral("samplerate"), static_cast<int>(rendered->sampleRate()));
+	elem.setAttribute(QStringLiteral("data"), rendered->toBase64());
+	doc.appendChild(elem);
+	return doc.toString(-1);
+}
+
+
+
+
+std::shared_ptr<const SampleBuffer> SampleClip::decodeSampleDragData(const QString& data, QString* nameOut)
+{
+	QDomDocument doc;
+	if (!doc.setContent(data)) { return SampleBuffer::emptyBuffer(); }
+
+	const QDomElement elem = doc.documentElement();
+	if (elem.tagName() != QStringLiteral("sampleclipdata")) { return SampleBuffer::emptyBuffer(); }
+
+	if (nameOut) { *nameOut = elem.attribute(QStringLiteral("name")); }
+	const int sampleRate = elem.attribute(QStringLiteral("samplerate")).toInt();
+	const QString base64 = elem.attribute(QStringLiteral("data"));
+	if (base64.isEmpty()) { return SampleBuffer::emptyBuffer(); }
+
+	return SampleBuffer::fromBase64(base64, sampleRate > 0 ? sampleRate : Engine::audioEngine()->outputSampleRate());
+}
+
+
 } // namespace lmms

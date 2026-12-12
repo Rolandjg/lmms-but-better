@@ -75,6 +75,7 @@
 #include "ImportFilter.h"
 #include "MainWindow.h"
 #include "MixHelpers.h"
+#include "Oscillator.h"
 #include "OutputSettings.h"
 #include "ProjectRenderer.h"
 #include "RenderManager.h"
@@ -640,8 +641,8 @@ int main( int argc, char * * argv )
 #endif
 
 	QCoreApplication * app = coreOnly ?
-			new QCoreApplication( argc, argv ) :
-					new gui::MainApplication(argc, argv);
+		new QCoreApplication( argc, argv ) :
+				new gui::MainApplication(argc, argv);
 
 	OutputSettings os(44100, 160, OutputSettings::BitDepth::Depth16Bit, OutputSettings::StereoMode::JointStereo);
 	ProjectRenderer::ExportFileFormat eff = ProjectRenderer::ExportFileFormat::Wave;
@@ -1191,20 +1192,46 @@ int main( int argc, char * * argv )
 			}
 		}
 
-		// first show the Main Window and then try to load given file
-
-		// [Settel] workaround: showMaximized() doesn't work with
-		// FVWM2 unless the window is already visible -> show() first
-		getGUI()->mainWindow()->show();
-		if( fullscreen )
-		{
-			getGUI()->mainWindow()->showMaximized();
-		}
-
 		// Handle macOS-style FileOpen QEvents
 		QString queuedFile = static_cast<MainApplication *>( app )->queuedFile();
 		if ( !queuedFile.isEmpty() ) {
 			fileToLoad = queuedFile;
+		}
+
+		const auto showMainWindow = [fullscreen] {
+			if (fullscreen)
+			{
+				getGUI()->mainWindow()->showMaximized();
+			}
+			else
+			{
+				getGUI()->mainWindow()->show();
+			}
+		};
+
+		const bool openLastProject = fileToLoad.isEmpty() && fileToImport.isEmpty()
+			&& ConfigManager::inst()->value("app", "openlastproject").toInt()
+			&& !ConfigManager::inst()->recentlyOpenedProjects().isEmpty()
+			&& !recoveryFilePresent;
+		QString lastProjectFile;
+		if (openLastProject)
+		{
+			const QString candidate = ConfigManager::inst()->recentlyOpenedProjects().first();
+			const QFileInfo recentFile(candidate);
+			if (recentFile.exists() && recentFile.suffix().toLower() != "mpt")
+			{
+				lastProjectFile = candidate;
+			}
+		}
+
+		// When opening a user project or importing a file, show the Main Window first
+		// so a slow load can present progress feedback parented to it.
+		// When starting a fast default new project, populate it before showing the
+		// Main Window so TrackViews are constructed while hidden (avoiding per-track
+		// layout/paint/retile overhead and empty-window flicker).
+		if (!fileToLoad.isEmpty() || !fileToImport.isEmpty() || !lastProjectFile.isEmpty())
+		{
+			showMainWindow();
 		}
 
 		if( !fileToLoad.isEmpty() )
@@ -1226,31 +1253,15 @@ int main( int argc, char * * argv )
 				return EXIT_SUCCESS;
 			}
 		}
-		// If enabled, open last project if there is one. Else, create
-		// a new one.
-		else if( ConfigManager::inst()->
-				value( "app", "openlastproject" ).toInt() &&
-			!ConfigManager::inst()->
-				recentlyOpenedProjects().isEmpty() &&
-				!recoveryFilePresent )
+		else if (!lastProjectFile.isEmpty())
 		{
-			QString f = ConfigManager::inst()->
-					recentlyOpenedProjects().first();
-			QFileInfo recentFile( f );
-
-			if ( recentFile.exists() &&
-				recentFile.suffix().toLower() != "mpt" )
-			{
-				Engine::getSong()->loadProject( f );
-			}
-			else
-			{
-				Engine::getSong()->createNewProject();
-			}
+			Engine::getSong()->loadProject(lastProjectFile);
 		}
 		else
 		{
 			Engine::getSong()->createNewProject();
+			QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+			showMainWindow();
 		}
 
 		// Finally we start the auto save timer
@@ -1264,6 +1275,11 @@ int main( int argc, char * * argv )
 		installCrashSaveHandler();
 #endif
 
+		QTimer::singleShot(0, app, [] {
+			// Pre-warm Oscillator wavetables in the background after the first frame is ready,
+			// avoiding CPU/cache contention during window construction and initial paint.
+			Oscillator::waveTableInitAsync();
+		});
 		if (!scriptFile.isEmpty() || scriptServer)
 		{
 			if (!startScripting(scriptFile, scriptArgs, scriptServer, scriptPort, exitAfterScript))

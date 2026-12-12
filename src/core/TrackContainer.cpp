@@ -25,6 +25,7 @@
 
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QProgressDialog>
 #include <QDomElement>
 #include <QWriteLocker>
@@ -90,66 +91,87 @@ void TrackContainer::loadSettings( const QDomElement & _this )
 	}
 
 	static QProgressDialog * pd = nullptr;
-	bool was_null = ( pd == nullptr );
-	if (!journalRestore && gui::getGUI() != nullptr)
+	static QElapsedTimer loadTimer;
+	static int loadDepth = 0;
+	static int loadedTrackCount = 0;
+	static qint64 lastProgressUpdateMs = 0;
+
+	const bool isOutermostLoad = (loadDepth == 0);
+	if (isOutermostLoad)
 	{
-		if( pd == nullptr )
-		{
-			pd = new QProgressDialog( tr( "Loading project..." ),
-						tr( "Cancel" ), 0,
-						Engine::getSong()->getLoadingTrackCount(),
-						gui::getGUI()->mainWindow());
-			pd->setWindowModality( Qt::ApplicationModal );
-			pd->setWindowTitle( tr( "Please wait..." ) );
-			pd->show();
-		}
+		loadTimer.start();
+		loadedTrackCount = 0;
+		lastProgressUpdateMs = 0;
 	}
+	++loadDepth;
 
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
 	{
-		if( pd != nullptr )
+		if (!journalRestore && gui::getGUI() != nullptr)
 		{
-			pd->setValue( pd->value() + 1 );
-			QCoreApplication::instance()->processEvents(
-						QEventLoop::AllEvents, 100 );
-			if( pd->wasCanceled() )
+			++loadedTrackCount;
+			const qint64 elapsed = loadTimer.elapsed();
+			// Only create & show the modal progress dialog if loading actually takes long enough
+			// to matter (>250ms), avoiding modal dialog creation and per-track processEvents()
+			// layout/paint stalls during startup and fast project loads.
+			if (pd == nullptr && elapsed >= 250)
 			{
-				if (gui::getGUI() != nullptr)
+				pd = new QProgressDialog( tr( "Loading project..." ),
+							tr( "Cancel" ), 0,
+							Engine::getSong()->getLoadingTrackCount(),
+							gui::getGUI()->mainWindow());
+				pd->setWindowModality( Qt::ApplicationModal );
+				pd->setWindowTitle( tr( "Please wait..." ) );
+				pd->setValue(loadedTrackCount);
+				pd->show();
+				lastProgressUpdateMs = elapsed;
+			}
+			else if (pd != nullptr)
+			{
+				pd->setValue(loadedTrackCount);
+				if (elapsed - lastProgressUpdateMs >= 50)
 				{
-					gui::TextFloat::displayMessage( tr( "Loading cancelled" ),
-					tr( "Project loading was cancelled." ),
-					embed::getIconPixmap( "project_file", 24, 24 ),
-					2000 );
+					lastProgressUpdateMs = elapsed;
+					QCoreApplication::instance()->processEvents(
+								QEventLoop::AllEvents, 100 );
 				}
-				Engine::getSong()->loadingCancelled();
-				break;
+				if( pd->wasCanceled() )
+				{
+					if (gui::getGUI() != nullptr)
+					{
+						gui::TextFloat::displayMessage( tr( "Loading cancelled" ),
+						tr( "Project loading was cancelled." ),
+						embed::getIconPixmap( "project_file", 24, 24 ),
+						2000 );
+					}
+					Engine::getSong()->loadingCancelled();
+					break;
+				}
 			}
 		}
 
 		if( node.isElement() &&
 			!node.toElement().attribute( "metadata" ).toInt() )
 		{
-			QString trackName = node.toElement().hasAttribute( "name" ) ?
-						node.toElement().attribute( "name" ) :
-						node.firstChild().toElement().attribute( "name" );
 			if( pd != nullptr )
 			{
+				QString trackName = node.toElement().hasAttribute( "name" ) ?
+							node.toElement().attribute( "name" ) :
+							node.firstChild().toElement().attribute( "name" );
 				pd->setLabelText( tr("Loading Track %1 (%2/Total %3)").arg( trackName ).
-						  arg( pd->value() + 1 ).arg( Engine::getSong()->getLoadingTrackCount() ) );
+						  arg( loadedTrackCount ).arg( Engine::getSong()->getLoadingTrackCount() ) );
 			}
 			Track::create( node.toElement(), this );
 		}
 		node = node.nextSibling();
 	}
 
-	if( pd != nullptr )
+	--loadDepth;
+	if (isOutermostLoad && pd != nullptr)
 	{
-		if( was_null )
-		{
-			delete pd;
-			pd = nullptr;
-		}
+		delete pd;
+		pd = nullptr;
 	}
 }
 

@@ -107,6 +107,15 @@ public:
 	void setIsPlaying(bool isPlaying);
 	void setSampleBuffer(std::shared_ptr<const SampleBuffer> sb);
 
+	//! True when the clip plays its backing sampleFile() unmodified (no reverse, stretch, trim, gain, or fades)
+	bool isUnmodifiedFile() const;
+	//! Render the clip's played region with reverse, clip gain, and fades baked into a standalone buffer
+	std::shared_ptr<const SampleBuffer> renderClipBuffer() const;
+	//! Serialize the clip's played audio + name + sample rate for drag-and-drop ("sampleclip_data")
+	QString encodeSampleDragData() const;
+	//! Deserialize a "sampleclip_data" drag payload back into a SampleBuffer (and optional display name)
+	static std::shared_ptr<const SampleBuffer> decodeSampleDragData(const QString& data, QString* nameOut = nullptr);
+
 	//! Incremental live-recording waveform display state (GUI thread only)
 	struct LivePeak
 	{

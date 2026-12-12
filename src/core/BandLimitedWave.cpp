@@ -25,10 +25,56 @@
 
 #include "BandLimitedWave.h"
 
+#include <bit>
+#include <cstring>
+#include <mutex>
+
 #include <QDataStream>
+#include <QtEndian>
 
 namespace lmms
 {
+
+namespace
+{
+
+std::mutex s_bandLimitedWaveMutex;
+
+bool loadWaveMipMapFast(QFile& file, WaveMipMap& waveMipMap)
+{
+	if (!file.open(QIODevice::ReadOnly)) { return false; }
+	const QByteArray bytes = file.readAll();
+	file.close();
+
+	static const int kTotalSamples = [] {
+		int sum = 0;
+		for (int tbl = 0; tbl <= MAXTBL; ++tbl) { sum += TLENS[tbl]; }
+		return sum;
+	}();
+
+	// QDataStream serializes sample_t as big-endian IEEE 754 doubles by default.
+	if (bytes.size() == kTotalSamples * static_cast<int>(sizeof(double)))
+	{
+		const auto* ptr = reinterpret_cast<const uchar*>(bytes.constData());
+		for (int tbl = 0; tbl <= MAXTBL; ++tbl)
+		{
+			const int len = TLENS[tbl];
+			for (int i = 0; i < len; ++i)
+			{
+				const quint64 bits = qFromBigEndian<quint64>(ptr);
+				ptr += sizeof(double);
+				waveMipMap.setSampleAt(tbl, i, static_cast<sample_t>(std::bit_cast<double>(bits)));
+			}
+		}
+		return true;
+	}
+
+	QDataStream in(bytes);
+	in >> waveMipMap;
+	return true;
+}
+
+} // namespace
 
 std::array<WaveMipMap, BandLimitedWave::NumWaveforms> BandLimitedWave::s_waveforms = {  };
 bool BandLimitedWave::s_wavesGenerated = false;
@@ -65,8 +111,11 @@ QDataStream& operator>> ( QDataStream &in, WaveMipMap &waveMipMap )
 void BandLimitedWave::generateWaves()
 {
 	using namespace std::numbers;
-// don't generate if they already exist
-	if( s_wavesGenerated ) return;
+	// Fast lock-free check when already initialized
+	if (s_wavesGenerated) { return; }
+
+	std::lock_guard<std::mutex> lock(s_bandLimitedWaveMutex);
+	if (s_wavesGenerated) { return; }
 
 
 	// set wavetable directory
@@ -82,10 +131,7 @@ void BandLimitedWave::generateWaves()
 // check for file and use it if exists
 	if( saw_file.exists() )
 	{
-		saw_file.open( QIODevice::ReadOnly );
-		QDataStream in( &saw_file );
-		in >> s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLSaw)];
-		saw_file.close();
+		loadWaveMipMapFast(saw_file, s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLSaw)]);
 	}
 	else
 	{
@@ -124,10 +170,7 @@ void BandLimitedWave::generateWaves()
 // check for file and use it if exists
 	if( sqr_file.exists() )
 	{
-		sqr_file.open( QIODevice::ReadOnly );
-		QDataStream in( &sqr_file );
-		in >> s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLSquare)];
-		sqr_file.close();
+		loadWaveMipMapFast(sqr_file, s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLSquare)]);
 	}
 	else
 	{
@@ -165,10 +208,7 @@ void BandLimitedWave::generateWaves()
 // triangle wave - BLTriangle
 	if( tri_file.exists() )
 	{
-		tri_file.open( QIODevice::ReadOnly );
-		QDataStream in( &tri_file );
-		in >> s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLTriangle)];
-		tri_file.close();
+		loadWaveMipMapFast(tri_file, s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLTriangle)]);
 	}
 	else
 	{
@@ -208,10 +248,7 @@ void BandLimitedWave::generateWaves()
 // basically, just add in triangle + 270-phase saw
 	if( moog_file.exists() )
 	{
-		moog_file.open( QIODevice::ReadOnly );
-		QDataStream in( &moog_file );
-		in >> s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLMoog)];
-		moog_file.close();
+		loadWaveMipMapFast(moog_file, s_waveforms[static_cast<std::size_t>(BandLimitedWave::Waveform::BLMoog)]);
 	}
 	else
 	{

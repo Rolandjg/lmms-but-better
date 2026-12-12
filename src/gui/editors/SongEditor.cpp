@@ -1304,7 +1304,7 @@ void SongEditorWindow::stop()
 		}
 	}
 	m_editor->m_song->stop();
-	getGUI()->pianoRoll()->stopRecording();
+	if (auto* pr = getGUI()->pianoRollIfCreated()) { pr->stopRecording(); }
 	m_editor->m_timeLine->setRecording(false);
 	m_editor->m_positionLine->setRecording(false);
 }

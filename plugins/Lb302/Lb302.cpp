@@ -242,6 +242,7 @@ Lb302Synth::Lb302Synth(InstrumentTrack* instrumentTrack)
 	, m_seqAccent(0.5f, 0.f, 1.f, 0.01f, this, tr("Accent amount"))
 	, m_vcfs{std::make_unique<Lb302FilterIIR2>(&m_fs), std::make_unique<Lb302Filter3Pole>(&m_fs)}
 {
+	BandLimitedWave::generateWaves();
 	connect(Engine::audioEngine(), &AudioEngine::sampleRateChanged, this, &Lb302Synth::filterChanged);
 	connect(&m_vcfCutKnob, &FloatModel::dataChanged, this, &Lb302Synth::filterChanged);
 	connect(&m_vcfResKnob, &FloatModel::dataChanged, this, &Lb302Synth::filterChanged);

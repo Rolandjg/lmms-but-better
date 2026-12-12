@@ -50,6 +50,7 @@
 #include "Knob.h"
 #include "LcdSpinBox.h"
 #include "ModernWidgets.h"
+#include "SampleClip.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "Track.h"
@@ -423,7 +424,7 @@ void AudioFileProcessorView::dragEnterEvent(QDragEnterEvent* dee)
 		{
 			dee->acceptProposedAction();
 		}
-		else if (txt.section(':', 0, 0) == "samplefile")
+		else if (txt.section(':', 0, 0) == "samplefile" || txt.section(':', 0, 0) == "sampleclip_data")
 		{
 			dee->acceptProposedAction();
 		}
@@ -461,6 +462,19 @@ void AudioFileProcessorView::dropEvent(QDropEvent* de)
 	const auto value = StringPairDrag::decodeValue(de);
 
 	if (type == "samplefile") { afp->setAudioFile(value); }
+	else if (type == "sampleclip_data")
+	{
+		QString name;
+		if (auto buffer = SampleClip::decodeSampleDragData(value, &name); buffer && !buffer->empty())
+		{
+			afp->loadSampleBuffer(std::move(buffer), name);
+		}
+		else
+		{
+			de->ignore();
+			return;
+		}
+	}
 	else if (type == QString("clip_%1").arg(static_cast<int>(Track::Type::Sample)))
 	{
 		DataFile dataFile(value.toUtf8());
@@ -499,9 +513,12 @@ void AudioFileProcessorView::paintEvent(QPaintEvent*)
 	auto nameFont = adjustedToPixelSize(font(), DEFAULT_FONT_SIZE);
 	nameFont.setBold(true);
 	const auto file = sample.sampleFile();
-	const auto name = file.isEmpty() ? tr("No sample loaded") : QFileInfo(file).fileName();
+	const bool hasSample = !file.isEmpty() || sample.sampleSize() > 1;
+	const auto name = !file.isEmpty()
+		? QFileInfo(file).fileName()
+		: (sample.sampleSize() > 1 ? afp->instrumentTrack()->name() : tr("No sample loaded"));
 	p.setFont(nameFont);
-	p.setPen(file.isEmpty() ? modern::dimTextColor() : modern::textColor());
+	p.setPen(hasSample ? modern::textColor() : modern::dimTextColor());
 	const auto nameMetrics = QFontMetrics(nameFont);
 	p.drawText(QPointF(nameRect.left(), nameRect.top() + nameMetrics.capHeight() + 1),
 		nameMetrics.elidedText(name, Qt::ElideMiddle, nameRect.width()));

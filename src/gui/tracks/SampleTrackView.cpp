@@ -115,9 +115,16 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &SampleTrackView::corruptStateUpdate);
 
 	setModel( _t );
+}
 
-	m_window = new SampleTrackWindow(this);
-	m_window->toggleVisibility(false);
+SampleTrackWindow* SampleTrackView::getSampleTrackWindow()
+{
+	if (!m_window)
+	{
+		m_window = new SampleTrackWindow(this);
+		m_window->toggleVisibility(false);
+	}
+	return m_window;
 }
 
 
@@ -184,7 +191,8 @@ QMenu * SampleTrackView::createMixerMenu(QString title, QString newMixerLabel)
 
 void SampleTrackView::showEffects()
 {
-	m_window->toggleVisibility(m_window->parentWidget()->isHidden());
+	auto* win = getSampleTrackWindow();
+	win->toggleVisibility(win->parentWidget()->isHidden());
 }
 
 
@@ -203,7 +211,7 @@ void SampleTrackView::modelChanged()
 
 void SampleTrackView::dragEnterEvent(QDragEnterEvent *dee)
 {
-	StringPairDrag::processDragEnterEvent(dee, QString("samplefile"));
+	StringPairDrag::processDragEnterEvent(dee, QString("samplefile,sampleclip_data"));
 }
 
 
@@ -214,7 +222,7 @@ void SampleTrackView::dropEvent(QDropEvent *de)
 	QString type  = StringPairDrag::decodeKey(de);
 	QString value = StringPairDrag::decodeValue(de);
 
-	if (type == "samplefile")
+	if (type == "samplefile" || type == "sampleclip_data")
 	{
 		int trackHeadWidth = ConfigManager::inst()->value("ui", "compacttrackbuttons").toInt()==1
 				? DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT + TRACK_OP_WIDTH_COMPACT
@@ -232,8 +240,27 @@ void SampleTrackView::dropEvent(QDropEvent *de)
 							* TimePos::ticksPerBar()) + trackContainerView()->currentPosition()
 						).quantize(snapSize, true);
 
-		auto sClip = static_cast<SampleClip*>(getTrack()->createClip(clipPos));
-		if (sClip) { sClip->setSampleFile(value); }
+		if (type == "samplefile")
+		{
+			auto sClip = static_cast<SampleClip*>(getTrack()->createClip(clipPos));
+			if (sClip) { sClip->setSampleFile(value); }
+			de->accept();
+		}
+		else
+		{
+			QString name;
+			if (auto buffer = SampleClip::decodeSampleDragData(value, &name); buffer && !buffer->empty())
+			{
+				auto sClip = static_cast<SampleClip*>(getTrack()->createClip(clipPos));
+				if (sClip)
+				{
+					sClip->setSampleBuffer(std::move(buffer));
+					if (!name.isEmpty()) { sClip->setName(name); }
+					sClip->updateLength();
+				}
+				de->accept();
+			}
+		}
 	}
 }
 

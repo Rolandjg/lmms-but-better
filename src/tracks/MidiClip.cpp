@@ -726,10 +726,10 @@ void MidiClip::updatePatternTrack()
 	}
 
 	if (gui::getGUI() != nullptr
-		&& gui::getGUI()->pianoRoll()
-		&& gui::getGUI()->pianoRoll()->currentMidiClip() == this)
+		&& gui::getGUI()->pianoRollIfCreated()
+		&& gui::getGUI()->pianoRollIfCreated()->currentMidiClip() == this)
 	{
-		gui::getGUI()->pianoRoll()->update();
+		gui::getGUI()->pianoRollIfCreated()->update();
 	}
 }
 

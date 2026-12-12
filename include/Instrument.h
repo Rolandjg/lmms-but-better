@@ -36,6 +36,7 @@
 #include "TimePos.h"
 
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -46,6 +47,7 @@ namespace lmms
 class InstrumentTrack;
 class MidiEvent;
 class NotePlayHandle;
+class SampleBuffer;
 class Track;
 class SampleFrame;
 
@@ -74,6 +76,12 @@ public:
 	// --------------------------------------------------------------------
 
 	virtual bool hasNoteInput() const { return true; }
+
+	//! Load an in-memory audio buffer (e.g. from a dragged SampleClip). Returns true if supported and loaded.
+	virtual bool loadSampleBuffer(std::shared_ptr<const SampleBuffer> /* buffer */, const QString& /* name */ = {})
+	{
+		return false;
+	}
 
 	// if the plugin doesn't play each note, it can create an instrument-
 	// play-handle and re-implement this method, so that it mixes its

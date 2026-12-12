@@ -62,6 +62,7 @@
 #include "PianoView.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
+#include "SampleClip.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "SubWindow.h"
@@ -536,7 +537,8 @@ void InstrumentTrackWindow::focusInEvent( QFocusEvent* )
 
 void InstrumentTrackWindow::dragEnterEventGeneric( QDragEnterEvent* event )
 {
-	StringPairDrag::processDragEnterEvent( event, "instrument,presetfile,pluginpresetfile" );
+	StringPairDrag::processDragEnterEvent( event,
+		"instrument,presetfile,pluginpresetfile,samplefile,sampleclip_data" );
 }
 
 
@@ -571,22 +573,46 @@ void InstrumentTrackWindow::dropEvent( QDropEvent* event )
 		event->accept();
 		setFocus();
 	}
-	else if( type == "pluginpresetfile" )
+	else if( type == "pluginpresetfile" || type == "samplefile" )
 	{
 		const QString ext = FileItem::extension( value );
 		Instrument * i = m_track->instrument();
 
-		if( !i->descriptor()->supportsFileType( ext ) )
+		if( !i || !i->descriptor()->supportsFileType( ext ) )
 		{
 			PluginFactory::PluginInfoAndKey piakn =
 				getPluginFactory()->pluginSupportingExtension(ext);
 			i = m_track->loadInstrument(piakn.info.name(), &piakn.key);
 		}
 
-		i->loadFile( value );
+		if( i )
+		{
+			i->loadFile( value );
+		}
 
+		Engine::getSong()->setModified();
 		event->accept();
 		setFocus();
+	}
+	else if( type == "sampleclip_data" )
+	{
+		QString name;
+		if( auto buffer = SampleClip::decodeSampleDragData( value, &name ); buffer && !buffer->empty() )
+		{
+			Instrument * i = m_track->instrument();
+			if( !i || !i->loadSampleBuffer( buffer, name ) )
+			{
+				i = m_track->loadInstrument( QStringLiteral("audiofileprocessor") );
+				if( i )
+				{
+					i->loadSampleBuffer( std::move(buffer), name );
+				}
+			}
+
+			Engine::getSong()->setModified();
+			event->accept();
+			setFocus();
+		}
 	}
 	updateSubWindow();
 }

@@ -197,6 +197,14 @@ public:
 			{
 			}
 
+			//! Returns true only if this sub-plugin provider overrides additionalFileExtensions()
+			//! so PluginFactory does not eagerly enumerate all sub-plugins (e.g. VST3/LADSPA)
+			//! just to look for extra file extensions.
+			virtual bool hasAdditionalFileExtensions() const
+			{
+				return false;
+			}
+
 
 		private:
 			// You can add values mapped by "Key" below
