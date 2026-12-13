@@ -19,6 +19,11 @@ endfunction()
 enable_policy_if_exists(CMP0092) # MSVC warning flags are not in CMAKE_<LANG>_FLAGS by default.
 # Needed for ccache support with MSVC
 enable_policy_if_exists(CMP0141) # MSVC debug information format flags are selected by an abstraction.
+# Keep ExternalProject's install prefix behavior (RemoteVstPlugin32/64 are installed through
+# the parent's install script); unset, CMake 4.5+ raises a developer warning that -Werror=dev fails on.
+if(POLICY CMP0225)
+	cmake_policy(SET CMP0225 OLD)
+endif()
 
 PROJECT(lmms)
 

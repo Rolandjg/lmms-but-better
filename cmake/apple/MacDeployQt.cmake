@@ -141,6 +141,22 @@ if(SDL3_FOUND AND SDL3_LIBRARY_DIRS AND SDL3_LIBRARIES)
 	endif()
 endif()
 
+# Bundle the offscreen platform plugin (macdeployqt only deploys cocoa) for headless use,
+# e.g. CLI rendering on servers and the packaged-bundle CI smoke test
+execute_process(COMMAND "${CPACK_QMAKE_EXECUTABLE}" -query QT_INSTALL_PLUGINS
+	OUTPUT_VARIABLE QT_PLUGINS_DIR
+	OUTPUT_STRIP_TRAILING_WHITESPACE)
+find_file(QT_OFFSCREEN_PLUGIN libqoffscreen.dylib
+	PATHS "${QT_PLUGINS_DIR}/platforms" "${QTDIR}/share/qt/plugins/platforms" "${QTDIR}/plugins/platforms"
+	NO_DEFAULT_PATH)
+if(QT_OFFSCREEN_PLUGIN)
+	file(COPY "${QT_OFFSCREEN_PLUGIN}" DESTINATION "${APP}/Contents/PlugIns/platforms/"
+		FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+	list(APPEND LIBS "${APP}/Contents/PlugIns/platforms/libqoffscreen.dylib")
+else()
+	message(WARNING "Qt offscreen platform plugin not found; headless use will not work")
+endif()
+
 # Collect, sort and dedupe all libraries
 list(APPEND LIBS ${LADSPA})
 list(APPEND LIBS ${REMOTE_PLUGINS})
