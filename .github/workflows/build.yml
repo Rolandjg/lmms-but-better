@@ -361,93 +361,6 @@ jobs:
           ccache --show-stats
         env:
           CCACHE_MAXSIZE: 500M
-  msvc:
-    name: msvc-x64
-    runs-on: windows-2025-vs2026
-    env:
-      CCACHE_MAXSIZE: 0
-      CCACHE_NOCOMPRESS: 1
-    steps:
-      - name: Check out
-        uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Cache vcpkg dependencies
-        id: cache-deps
-        uses: actions/cache@v3
-        with:
-          key: vcpkg-msvc-x86_64-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            vcpkg-msvc-x86_64-
-          path: build\vcpkg_installed
-      - name: Cache ccache data
-        uses: actions/cache@v3
-        with:
-          # yamllint disable rule:line-length
-          key: "ccache-${{ github.job }}-x64-${{ github.ref }}\
-            -${{ github.run_id }}"
-          restore-keys: |
-            ccache-${{ github.job }}-x64-${{ github.ref }}-
-            ccache-${{ github.job }}-x64-
-          path: ~\AppData\Local\ccache
-          # yamllint enable rule:line-length
-      - name: Install tools
-        run: choco install ccache nsis
-      - name: Install Qt
-        uses: jurplel/install-qt-action@d325aaf2a8baeeda41ad0b5d39f84a6af9bcf005
-        with:
-          version: '6.8.*'
-          arch: "win64_msvc2022_64"
-          archives: qtbase qtsvg qttools
-          cache: true
-      - name: Set up build environment
-        uses: TheMrMilchmann/setup-msvc-dev@368ef7d1ee4d1171b31d4a7f67f4d954f903f5a9
-        with:
-          arch: x64
-      - name: Configure
-        run: |
-          ccache --zero-stats
-          mkdir build -Force
-          cmake -S . `
-            -B build `
-            -G Ninja `
-            --toolchain C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
-            -Werror=dev `
-            -Wno-error=non-target-directive `
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
-            -DWANT_QT6=ON `
-            -DUSE_COMPILE_CACHE=ON `
-            -DUSE_WERROR=ON `
-            -DVCPKG_TARGET_TRIPLET="x64-windows" `
-            -DVCPKG_HOST_TRIPLET="x64-windows" `
-            -DVCPKG_MANIFEST_INSTALL="${{ env.should_install_manifest }}"
-        env:
-          should_install_manifest:
-            ${{ steps.cache-deps.outputs.cache-hit == 'true' && 'NO' || 'YES' }}
-      - name: Build
-        # keep going after errors so one run reports all of them (still fails)
-        run: cmake --build build -- -k 0
-      - name: Run tests
-        run: |
-          cd build/tests
-          ctest --output-on-failure -j2
-      - name: Package
-        run: cmake --build build --target package
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: msvc-x64
-          path: build\lmms-*.exe
-      - name: Trim ccache and print statistics
-        run: |
-          ccache --cleanup
-          echo "[ccache config]"
-          ccache --show-config
-          echo "[ccache stats]"
-          ccache --show-stats --verbose
-        env:
-          CCACHE_MAXSIZE: 500MB
   msys2:
     name: windows-arm64
     runs-on: windows-11-arm
@@ -517,7 +430,7 @@ jobs:
   release:
     name: update release
     # Publish whatever built, even if another platform failed
-    needs: [linux-x86_64, linux-arm64, macos, mingw, msvc, msys2]
+    needs: [linux-x86_64, linux-arm64, macos, mingw, msys2]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     permissions:

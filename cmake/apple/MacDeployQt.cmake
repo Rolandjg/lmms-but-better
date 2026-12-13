@@ -150,6 +150,9 @@ find_file(QT_OFFSCREEN_PLUGIN libqoffscreen.dylib
 	PATHS "${QT_PLUGINS_DIR}/platforms" "${QTDIR}/share/qt/plugins/platforms" "${QTDIR}/plugins/platforms"
 	NO_DEFAULT_PATH)
 if(QT_OFFSCREEN_PLUGIN)
+	# Homebrew's plugin dir holds relative symlinks into the Cellar; copy the real file
+	get_filename_component(QT_OFFSCREEN_PLUGIN "${QT_OFFSCREEN_PLUGIN}" REALPATH)
+	message(STATUS "Bundling Qt offscreen platform plugin: ${QT_OFFSCREEN_PLUGIN}")
 	file(COPY "${QT_OFFSCREEN_PLUGIN}" DESTINATION "${APP}/Contents/PlugIns/platforms/"
 		FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 	list(APPEND LIBS "${APP}/Contents/PlugIns/platforms/libqoffscreen.dylib")
