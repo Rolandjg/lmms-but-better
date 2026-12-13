@@ -270,7 +270,7 @@ std::vector<AudioRecorder::InputDeviceInfo> AudioRecorder::enumerateInputDevices
 	{
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
 	}
-#endif
+#endif // LMMS_HAVE_SDL
 
 	return devices;
 }
@@ -355,7 +355,7 @@ bool AudioRecorder::openInputStream()
 	m_lastError = tr("Audio capture backend is not available in this build.");
 	emit streamStateChanged(false, m_lastError);
 	return false;
-#endif
+#endif // LMMS_HAVE_SDL
 }
 
 void AudioRecorder::closeInputStream()

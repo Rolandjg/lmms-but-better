@@ -148,8 +148,9 @@ file(COPY "${APP}/usr/share/icons/hicolor/256x256/apps/${lmms}.png" DESTINATION 
 file(RENAME "${APP}/${lmms}.png" "${APP}/.DirIcon")
 file(COPY "${APP}/usr/share/icons/hicolor/256x256/apps/${lmms}.png" DESTINATION "${APP}")
 
-# Inform linuxdeploy-plugin-qt about wayland plugin
-set(ENV{EXTRA_PLATFORM_PLUGINS} "libqwayland-generic.so")
+# Inform linuxdeploy-plugin-qt about extra platform plugins: wayland, plus offscreen
+# for headless use (CLI rendering on servers, packaged-AppImage CI smoke tests)
+set(ENV{EXTRA_PLATFORM_PLUGINS} "libqwayland-generic.so;libqoffscreen.so")
 set(ENV{EXTRA_QT_MODULES} "waylandcompositor")
 
 # Call linuxdeploy

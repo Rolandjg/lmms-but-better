@@ -213,8 +213,17 @@ InstrumentTrack::~InstrumentTrack()
 	// kill all running notes and the iph
 	silenceAllNotes( true );
 
-	// now we're save deleting the instrument
-	if( m_instrument ) delete m_instrument;
+	// Detach the instrument while the audio thread is paused: m_audioBusHandle is only
+	// unregistered after this destructor body, and until then the audio thread can still
+	// call its source-latency callback, which reads m_instrument.
+	Engine::audioEngine()->requestChangeInModel();
+	Instrument* instrument = m_instrument;
+	m_instrument = nullptr;
+	m_audioBusHandle.setSourceLatency(nullptr);
+	Engine::audioEngine()->doneChangeInModel();
+
+	// now we're safe deleting the instrument
+	delete instrument;
 }
 
 

@@ -114,7 +114,7 @@ public:
 	//! Serialize the clip's played audio + name + sample rate for drag-and-drop ("sampleclip_data")
 	QString encodeSampleDragData() const;
 	//! Deserialize a "sampleclip_data" drag payload back into a SampleBuffer (and optional display name)
-	static std::shared_ptr<const SampleBuffer> decodeSampleDragData(const QString& data, QString* nameOut = nullptr);
+	LMMS_EXPORT static std::shared_ptr<const SampleBuffer> decodeSampleDragData(const QString& data, QString* nameOut = nullptr);
 
 	//! Incremental live-recording waveform display state (GUI thread only)
 	struct LivePeak

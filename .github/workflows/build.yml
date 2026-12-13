@@ -196,9 +196,13 @@ jobs:
             macosx_deployment_target: 11.0
     name: macos-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
+    # Homebrew has no Intel bottles anymore, so dependencies (incl. LLVM) may build
+    # from source; fail instead of hanging until the 6-hour job limit.
+    timeout-minutes: 120
     env:
       CMAKE_OPTS: >-
         -Werror=dev
+        -Wno-error=non-target-directive
         -DUSE_WERROR=OFF
         -DCMAKE_BUILD_TYPE=RelWithDebInfo
         -DWANT_QT6=ON
@@ -287,10 +291,11 @@ jobs:
             -${{ hashFiles('Brewfile.lock.json') }}"
   mingw:
     name: mingw64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CMAKE_OPTS: >-
         -Werror=dev
+        -Wno-error=non-target-directive
         -DUSE_WERROR=ON
         -DCMAKE_BUILD_TYPE=RelWithDebInfo
         -DUSE_COMPILE_CACHE=ON
@@ -411,6 +416,7 @@ jobs:
             -G Ninja `
             --toolchain C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
             -Werror=dev `
+            -Wno-error=non-target-directive `
             -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DWANT_QT6=ON `
             -DUSE_COMPILE_CACHE=ON `
