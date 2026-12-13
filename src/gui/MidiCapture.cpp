@@ -65,11 +65,13 @@ MidiCapture::MidiCapture(QObject* parent) :
 {
 	m_clock.start();
 	auto song = Engine::getSong();
-	connect(song, &TrackContainer::trackAdded, this, &MidiCapture::watchTrack);
+	// TrackContainer::addTrack() emits trackAdded() from Track's base constructor before
+	// InstrumentTrack is constructed, so defer watchTrack() until construction finishes.
+	connect(song, &TrackContainer::trackAdded, this, &MidiCapture::watchTrack, Qt::QueuedConnection);
 	connect(song, &Song::playbackStateChanged, this, [this] { ++m_session; });
 	for (auto track : song->tracks()) { watchTrack(track); }
 	auto patternStore = Engine::patternStore();
-	connect(patternStore, &TrackContainer::trackAdded, this, &MidiCapture::watchTrack);
+	connect(patternStore, &TrackContainer::trackAdded, this, &MidiCapture::watchTrack, Qt::QueuedConnection);
 	for (auto track : patternStore->tracks()) { watchTrack(track); }
 }
 
@@ -78,11 +80,22 @@ MidiCapture::MidiCapture(QObject* parent) :
 
 void MidiCapture::watchTrack(Track* track)
 {
+	// trackAdded() reaches us queued, so the track may have been deleted before this runs.
+	// Only compare the pointer until it is known to still belong to a container.
+	const auto containsTrack = [track](const TrackContainer* container) {
+		const auto& tracks = container->tracks();
+		return std::find(tracks.begin(), tracks.end(), track) != tracks.end();
+	};
+	if (!containsTrack(Engine::getSong()) && !containsTrack(Engine::patternStore())) { return; }
+
 	auto instrumentTrack = dynamic_cast<InstrumentTrack*>(track);
 	if (!instrumentTrack) { return; }
 	// Notes arrive from the MIDI thread, so always hop over to this thread
-	connect(instrumentTrack, &InstrumentTrack::midiNoteOn, this, &MidiCapture::onNoteOn,
-		static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
+	if (!connect(instrumentTrack, &InstrumentTrack::midiNoteOn, this, &MidiCapture::onNoteOn,
+		static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection)))
+	{
+		return;
+	}
 	connect(instrumentTrack, &InstrumentTrack::midiNoteOff, this, &MidiCapture::onNoteOff,
 		static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
 	connect(instrumentTrack, &QObject::destroyed, this, [this, instrumentTrack] {

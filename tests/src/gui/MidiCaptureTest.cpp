@@ -11,6 +11,7 @@
 #include "MainWindow.h"
 #include "MidiCapture.h"
 #include "MidiClip.h"
+#include "MidiEvent.h"
 #include "Note.h"
 #include "PatternStore.h"
 #include "Song.h"
@@ -165,6 +166,55 @@ private slots:
 		QCOMPARE(track->getClips().size(), clipsBefore);
 		QCOMPARE(clip, track->getClip(patternStore->currentPattern()));
 		QCOMPARE(clip->notes().size(), std::size_t{2});
+		QVERIFY(!capture->hasCapture());
+	}
+
+	void capturesLiveProcessInEventNotes()
+	{
+		auto capture = m_gui->mainWindow()->findChild<MidiCapture*>();
+		QVERIFY(capture);
+
+		// Creating a track after MidiCapture exists must still hook up its MIDI input
+		auto track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		QVERIFY(track);
+		QCoreApplication::sendPostedEvents();
+
+		for (int key : {60, 64, 67})
+		{
+			track->processInEvent(MidiEvent(MidiNoteOn, -1, key, 100));
+		}
+		QCoreApplication::sendPostedEvents();
+		QVERIFY(capture->hasCapture());
+		QTest::qWait(30);
+		for (int key : {60, 64, 67})
+		{
+			track->processInEvent(MidiEvent(MidiNoteOff, -1, key, 0));
+		}
+		QCoreApplication::sendPostedEvents();
+
+		QString message;
+		auto clip = capture->capture(&message);
+		QVERIFY2(clip, qPrintable(message));
+		QCOMPARE(clip->notes().size(), std::size_t{3});
+		QVERIFY(!capture->hasCapture());
+
+		// Also verify Pattern Editor tracks added after startup
+		auto patternStore = Engine::patternStore();
+		auto patternTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, patternStore));
+		QVERIFY(patternTrack);
+		patternStore->updateAfterTrackAdd();
+		QCoreApplication::sendPostedEvents();
+
+		patternTrack->processInEvent(MidiEvent(MidiNoteOn, -1, 52, 90));
+		QCoreApplication::sendPostedEvents();
+		QVERIFY(capture->hasCapture());
+		patternTrack->processInEvent(MidiEvent(MidiNoteOff, -1, 52, 0));
+		QCoreApplication::sendPostedEvents();
+
+		auto patternClip = capture->capture(&message);
+		QVERIFY2(patternClip, qPrintable(message));
+		QCOMPARE(patternClip, patternTrack->getClip(patternStore->currentPattern()));
+		QCOMPARE(patternClip->notes().size(), std::size_t{1});
 		QVERIFY(!capture->hasCapture());
 	}
 
