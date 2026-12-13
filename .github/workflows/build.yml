@@ -184,20 +184,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [ x86_64, arm64 ]
+        # Intel (x86_64) was dropped: Homebrew no longer provides Intel bottles, so the
+        # dependencies (Qt, LLVM, ...) would have to build from source for hours.
+        arch: [ arm64 ]
         include:
-          - arch: x86_64
-            os: macos-15-intel
-            xcode: "16.4"
-            macosx_deployment_target: 10.15
           - arch: arm64
             os: macos-15
             xcode: "16.4"
             macosx_deployment_target: 11.0
     name: macos-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
-    # Homebrew has no Intel bottles anymore, so dependencies (incl. LLVM) may build
-    # from source; fail instead of hanging until the 6-hour job limit.
+    # Fail instead of hanging until the 6-hour job limit if Homebrew starts building
+    # dependencies from source.
     timeout-minutes: 120
     env:
       CMAKE_OPTS: >-
