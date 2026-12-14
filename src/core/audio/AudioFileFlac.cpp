@@ -65,11 +65,6 @@ bool AudioFileFlac::startEncoding()
 			m_sfinfo.format |= SF_FORMAT_PCM_16;
 	}
 
-#ifdef LMMS_HAVE_SF_COMPLEVEL
-	double compression = getOutputSettings().getCompressionLevel();
-	sf_command(m_sf, SFC_SET_COMPRESSION_LEVEL, &compression, sizeof(double));
-#endif
-
 	m_sf = sf_open(
 #ifdef LMMS_BUILD_WIN32
 		outputFile().toLocal8Bit().constData(),
@@ -87,6 +82,12 @@ bool AudioFileFlac::startEncoding()
 	}
 
 	sf_command(m_sf, SFC_SET_CLIPPING, nullptr, SF_TRUE);
+
+#ifdef LMMS_HAVE_SF_COMPLEVEL
+	// Only takes effect on an open handle, and must be set before any data is written
+	double compression = getOutputSettings().getCompressionLevel();
+	sf_command(m_sf, SFC_SET_COMPRESSION_LEVEL, &compression, sizeof(double));
+#endif
 
 	sf_set_string(m_sf, SF_STR_SOFTWARE, "LMMS");
 

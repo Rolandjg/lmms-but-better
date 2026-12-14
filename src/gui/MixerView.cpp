@@ -392,11 +392,17 @@ void MixerView::deleteChannel(int index)
 	// channels will be left in a muted state
 	mixer->clearChannel(index);
 
+	// The effect rack is owned by the racks widget, not the channel view, so remove and delete it
+	// here, while the effect chain it shows is still alive
+	EffectRackView* rack = m_mixerChannelViews[index]->m_effectRackView;
+	m_racksLayout->removeWidget(rack);
+	delete rack;
+	m_mixerChannelViews[index]->m_effectRackView = nullptr;
+
 	// delete the real channel
 	mixer->deleteChannel(index);
 
 	chLayout->removeWidget(m_mixerChannelViews[index]);
-	m_racksLayout->removeWidget(m_mixerChannelViews[index]);
 	// delete MixerChannelView later to prevent a crash when deleting from context menu
 	m_mixerChannelViews[index]->hide();
 	m_mixerChannelViews[index]->deleteLater();

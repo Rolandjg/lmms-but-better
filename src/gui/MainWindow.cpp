@@ -992,6 +992,8 @@ bool MainWindow::saveProjectAs()
 			return true;
 		}
 	}
+	// A cancelled or failed Save As must not leave one-shot options (e.g. "save as bundle") set for the next save
+	Engine::getSong()->getSaveOptions().setDefaultOptions();
 	return false;
 }
 

@@ -271,7 +271,9 @@ void FrequencyShifterEffect::updateSampleRate()
 	
 	// +6 provides space for interpolation
 	m_ringBufSize = (m_controls.m_delayLengthLong.maxValue() + m_controls.m_delayLengthShort.maxValue()) * 0.001f * m_sampleRate + 6.f;
-	m_ringBuf.resize(m_ringBufSize);
+	m_ringBuf.assign(m_ringBufSize, {0.f, 0.f});
+	// The old write position may lie past the end of a smaller buffer
+	m_writeIndex = 0;
 }
 
 } // namespace lmms
