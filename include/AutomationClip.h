@@ -27,6 +27,7 @@
 #ifndef LMMS_AUTOMATION_CLIP_H
 #define LMMS_AUTOMATION_CLIP_H
 
+#include <optional>
 #include <QMap>
 #include <QPointer>
 
@@ -146,8 +147,14 @@ public:
 	/** Set one node tangent and optionally mirror it to the other side. */
 	bool setNodeTangent(const TimePos& time, bool outTangent, float tangent, bool mirror);
 
+	/** Set per-segment curvature in [-1, 1] for the segment starting at @p time. */
+	bool setSegmentCurve(const TimePos& time, float curve);
+
 	/** Replace this clip's curve data with another clip's curve data. */
 	void copyCurveFrom(const AutomationClip& source);
+
+	/** Thread-safe replacement of the timeMap (locks m_clipMutex and updates node clip pointers). */
+	void replaceTimeMap(const timeMap& map);
 
 	void recordValue(TimePos time, float value);
 
@@ -214,6 +221,10 @@ public:
 	}
 
 	float valueAt( const TimePos & _time ) const;
+	/** Thread-safe evaluation that holds the first node's value for times before the first node, or nullopt if empty. */
+	std::optional<float> valueAtHoldingFirst(const TimePos& _time) const;
+	/** Thread-safe evaluation + map population under a single m_clipMutex lock (avoids races on m_objects). */
+	void applyValueHoldingFirst(const TimePos& _time, AutomatedValueMap& valueMap) const;
 	float *valuesAfter( const TimePos & _time ) const;
 
 	QString name() const;
@@ -294,6 +305,7 @@ private:
 	bool m_dragLockedTan; // If the dragged node has it's tangents locked
 	float m_dragInTan; // The dragged node's inTangent
 	float m_dragOutTan; // The dragged node's outTangent
+	float m_dragCurve = 0.0f; // The dragged node's outgoing segment curvature
 
 	bool m_isRecording;
 	float m_lastRecordedValue;
@@ -340,6 +352,11 @@ inline float OUTTAN(AutomationClip::TimemapIterator it)
 inline float LOCKEDTAN(AutomationClip::TimemapIterator it)
 {
 	return it->lockedTangents();
+}
+
+inline float CURVE(AutomationClip::TimemapIterator it)
+{
+	return it->getCurve();
 }
 
 inline int POS(AutomationClip::TimemapIterator it)

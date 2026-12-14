@@ -92,6 +92,8 @@ public:
 	bool isRecordArmed() const { return m_recordArmed; }
 	void setRecordArmed(bool armed);
 
+	AutomatableModel* defaultInlineAutomationModel() override { return &m_volumeModel; }
+
 signals:
 	void playingChanged();
 	void recordArmedChanged(bool armed);

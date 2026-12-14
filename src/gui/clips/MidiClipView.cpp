@@ -42,6 +42,7 @@
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "GuiApplication.h"
+#include "InlineAutomationOverlay.h"
 #include "InstrumentTrackView.h"
 #include "MidiClip.h"
 #include "PianoRoll.h"
@@ -250,10 +251,30 @@ void MidiClipView::constructContextMenu( QMenu * _cm )
 	_cm->insertAction(_cm->actions()[2], c);
 	connect(c, &QAction::triggered, this, &MidiClipView::setGhostInAutomationEditor);
 
-	auto addAuto = new QAction(embed::getIcon("add_automation"), tr("Add automation track…"), _cm);
+	const bool abletonInline = SongEditor::abletonStyleAutomationEnabled()
+		&& !fixedClips()
+		&& getTrackView() && getTrackView()->getTrack()
+		&& getTrackView()->getTrack()->supportsInlineAutomation();
+	auto addAuto = new QAction(embed::getIcon("add_automation"),
+		abletonInline ? tr("Add automation…") : tr("Add automation track…"), _cm);
 	_cm->insertAction(_cm->actions()[3], addAuto);
-	connect(addAuto, &QAction::triggered, this, [this] {
-		quickAddAutomationTrack(getTrackView(), m_clip);
+	connect(addAuto, &QAction::triggered, this, [this, abletonInline] {
+		if (abletonInline)
+		{
+			if (!getTrackView()) { return; }
+			QPointer<Track> track(getTrackView()->getTrack());
+			if (!track) { return; }
+			TrackAutomationDialog dialog(track, getTrackView()->window());
+			dialog.setWindowTitle(tr("Automation — %1").arg(track->name()));
+			if (dialog.exec() == QDialog::Accepted && dialog.selectedModel() && track)
+			{
+				showInlineAutomationForModel(dialog.selectedModel(), track);
+			}
+		}
+		else
+		{
+			quickAddAutomationTrack(getTrackView(), m_clip);
+		}
 	});
 
 	_cm->insertSeparator(_cm->actions()[4]);

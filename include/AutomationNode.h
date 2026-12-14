@@ -26,6 +26,8 @@
 #ifndef LMMS_AUTOMATION_NODE_H
 #define LMMS_AUTOMATION_NODE_H
 
+#include <algorithm>
+
 namespace lmms
 {
 
@@ -112,6 +114,11 @@ public:
 	//! @param b Whether or not the tangents should be locked
 	inline void setLockedTangents(bool b) { m_lockedTangents = b; }
 
+	//! @brief Per-segment curvature in [-1, 1] for the segment starting at this node
+	//! (0 = linear, >0 = bows upward, <0 = bows downward)
+	inline float getCurve() const { return m_curve; }
+	inline void setCurve(float curve) { m_curve = std::clamp(curve, -1.0f, 1.0f); }
+
 	//! @brief Sets the clip this node belongs to
 	//! @param clip clip that m_clip will be set to
 	inline void setClip(AutomationClip* clip) { m_clip = clip; }
@@ -134,6 +141,9 @@ private:
 	//! If the tangents were edited manually, this will be true. That way the tangents from this node will not be
 	//! recalculated. It's set back to false if the tangents are reset.
 	bool m_lockedTangents;
+
+	//! Ableton-style per-segment curvature in [-1, 1] for the segment starting at this node
+	float m_curve = 0.0f;
 };
 
 } // namespace lmms

@@ -37,6 +37,7 @@
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "InlineAutomationOverlay.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "SampleClip.h"
@@ -72,6 +73,7 @@ TrackContentWidget::TrackContentWidget( TrackView * parent ) :
 	m_embossOffset(0)
 {
 	setAcceptDrops( true );
+	setFocusPolicy(Qt::ClickFocus);
 
 	// Update background if snap size changes
 	connect(getGUI()->songEditor()->m_editor->snappingModel(), &Model::dataChanged,
@@ -80,6 +82,13 @@ TrackContentWidget::TrackContentWidget( TrackView * parent ) :
 	// Also update background if proportional snap is enabled/disabled
 	connect(getGUI()->songEditor()->m_editor, &SongEditor::proportionalSnapChanged,
 			this, &TrackContentWidget::updateBackground);
+
+	if (parent && !parent->trackContainerView()->fixedClips()
+		&& parent->getTrack() && parent->getTrack()->supportsInlineAutomation())
+	{
+		m_inlineAutomationOverlay = new InlineAutomationOverlay(parent, this);
+		m_inlineAutomationOverlay->setGeometry(rect());
+	}
 }
 
 
@@ -203,6 +212,11 @@ void TrackContentWidget::addClipView( ClipView * clipv )
 	clip->saveJournallingState( false );
 	changePosition();
 	clip->restoreJournallingState();
+
+	if (m_inlineAutomationOverlay && m_inlineAutomationOverlay->isVisible())
+	{
+		m_inlineAutomationOverlay->raise();
+	}
 }
 
 
@@ -229,6 +243,15 @@ void TrackContentWidget::update()
 	{
 		clipView->setFixedHeight(height() - 1);
 		clipView->update();
+	}
+	if (m_inlineAutomationOverlay)
+	{
+		m_inlineAutomationOverlay->setGeometry(rect());
+		if (m_inlineAutomationOverlay->isVisible())
+		{
+			m_inlineAutomationOverlay->raise();
+			m_inlineAutomationOverlay->update();
+		}
 	}
 	QWidget::update();
 }
@@ -280,6 +303,12 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	}
 	setUpdatesEnabled(true);
 
+	if (m_inlineAutomationOverlay && m_inlineAutomationOverlay->isVisible())
+	{
+		m_inlineAutomationOverlay->raise();
+		m_inlineAutomationOverlay->update();
+	}
+
 	updateBackground();
 }
 
@@ -300,6 +329,14 @@ TimePos TrackContentWidget::getPosition( int mouseX )
 
 void TrackContentWidget::dragEnterEvent( QDragEnterEvent * dee )
 {
+	if (SongEditor::abletonStyleAutomationEnabled()
+		&& !m_trackView->trackContainerView()->fixedClips()
+		&& getTrack()->supportsInlineAutomation()
+		&& StringPairDrag::processDragEnterEvent(dee, QStringLiteral("automatable_model")))
+	{
+		return;
+	}
+
 	TimePos clipPos = getPosition(position(dee).x());
 	if( canPasteSelection( clipPos, dee ) == false )
 	{
@@ -538,6 +575,11 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 
 void TrackContentWidget::dropEvent( QDropEvent * de )
 {
+	if (handleInlineAutomationDrop(m_trackView, de))
+	{
+		return;
+	}
+
 	const auto pos = position(de);
 
 	TimePos clipPos = TimePos(getPosition(pos.x()));
@@ -625,6 +667,10 @@ void TrackContentWidget::resizeEvent( QResizeEvent * resizeEvent )
 {
 	// Mark background dirty so it is rebuilt lazily on paintEvent
 	m_backgroundDirty = true;
+	if (m_inlineAutomationOverlay)
+	{
+		m_inlineAutomationOverlay->setGeometry(rect());
+	}
 	QWidget::resizeEvent( resizeEvent );
 }
 
@@ -656,18 +702,36 @@ void TrackContentWidget::contextMenuEvent( QContextMenuEvent * cme )
 		return;
 	}
 
-	// If we don't have Clip data in the clipboard there's no need to create this menu
-	// since "paste" is the only action at the moment.
-	if( ! hasFormat( MimeType::StringPair )  )
+	const bool showInlineAuto = SongEditor::abletonStyleAutomationEnabled()
+		&& !m_trackView->trackContainerView()->fixedClips()
+		&& getTrack()->supportsInlineAutomation();
+	const bool hasPasteData = hasFormat(MimeType::StringPair);
+
+	if (!hasPasteData && !showInlineAuto)
 	{
 		return;
 	}
 
 	QMenu contextMenu( this );
-	QAction *pasteA = contextMenu.addAction( embed::getIcon( "edit_paste" ),
-					tr( "Paste" ), [this, cme](){ contextMenuAction( cme, ContextMenuAction::Paste ); } );
-	// If we can't paste in the current TCW for some reason, disable the action so the user knows
-	pasteA->setEnabled( canPasteSelection( getPosition( cme->x() ), getMimeData() ) ? true : false );
+	if (hasPasteData)
+	{
+		QAction *pasteA = contextMenu.addAction( embed::getIcon( "edit_paste" ),
+						tr( "Paste" ), [this, cme](){ contextMenuAction( cme, ContextMenuAction::Paste ); } );
+		// If we can't paste in the current TCW for some reason, disable the action so the user knows
+		pasteA->setEnabled( canPasteSelection( getPosition( cme->x() ), getMimeData() ) ? true : false );
+	}
+
+	if (showInlineAuto)
+	{
+		if (hasPasteData) { contextMenu.addSeparator(); }
+		float snapSize = 0.25f;
+		if (auto* gui = getGUI(); gui && gui->songEditor() && gui->songEditor()->m_editor)
+		{
+			snapSize = gui->songEditor()->m_editor->getSnapSize();
+		}
+		const TimePos insertPos = TimePos(getPosition(cme->x())).quantize(snapSize, true);
+		populateInlineAutomationMenu(&contextMenu, m_trackView, insertPos.getTicks());
+	}
 
 	contextMenu.exec( QCursor::pos() );
 }

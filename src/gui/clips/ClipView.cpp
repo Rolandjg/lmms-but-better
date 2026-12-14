@@ -40,6 +40,7 @@
 #include "Engine.h"
 #include "embed.h"
 #include "GuiApplication.h"
+#include "InlineAutomationOverlay.h"
 #include "KeyboardShortcuts.h"
 #include "lmms_math.h"
 #include "MidiClipView.h"
@@ -292,6 +293,14 @@ int ClipView::resizeGripWidth() const
 
 void ClipView::dragEnterEvent( QDragEnterEvent * dee )
 {
+	if (SongEditor::abletonStyleAutomationEnabled()
+		&& !fixedClips()
+		&& m_clip->getTrack() && m_clip->getTrack()->supportsInlineAutomation()
+		&& StringPairDrag::processDragEnterEvent(dee, QStringLiteral("automatable_model")))
+	{
+		return;
+	}
+
 	TrackContentWidget * tcw = getTrackView()->getTrackContentWidget();
 	TimePos clipPos{m_clip->startPosition()};
 
@@ -311,6 +320,11 @@ void ClipView::dragEnterEvent( QDragEnterEvent * dee )
 
 void ClipView::dropEvent( QDropEvent * de )
 {
+	if (handleInlineAutomationDrop(m_trackView, de))
+	{
+		return;
+	}
+
 	QString type = StringPairDrag::decodeKey( de );
 	QString value = StringPairDrag::decodeValue( de );
 
@@ -984,6 +998,15 @@ void ClipView::contextMenuEvent( QContextMenuEvent * cme )
 	);
 
 	constructContextMenu( &contextMenu );
+
+	if (SongEditor::abletonStyleAutomationEnabled()
+		&& !fixedClips()
+		&& m_clip->getTrack() && m_clip->getTrack()->supportsInlineAutomation())
+	{
+		contextMenu.addSeparator();
+		QMenu* autoMenu = contextMenu.addMenu(embed::getIcon("automation"), tr("Automation"));
+		populateInlineAutomationMenu(autoMenu, m_trackView);
+	}
 
 	contextMenu.exec( QCursor::pos() );
 }

@@ -186,6 +186,7 @@ protected:
 	void mouseReleaseEvent(QMouseEvent* me) override;
 
 	void wheelEvent(QWheelEvent* we) override;
+	void contextMenuEvent(QContextMenuEvent* cme) override;
 
 	//! @brief Repaint this track View.
 	//! @param pe The PaintEvent to start.

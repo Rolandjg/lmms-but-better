@@ -26,14 +26,19 @@
 
 #include <cmath>
 
+#include <QAbstractSpinBox>
 #include <QAction>
+#include <QApplication>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMdiArea>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
+#include <QTextEdit>
 #include <QTimeLine>
 
 #include "ActionGroup.h"
@@ -89,6 +94,60 @@ QIcon markerIcon()
 	p.setPen(Qt::NoPen);
 	p.setBrush(QColor(29, 226, 118));
 	p.drawPath(flag);
+	return pixmap;
+}
+
+//! Ableton-style automation mode icon: two breakpoints linked by a crisp envelope line
+QIcon automationModeIcon()
+{
+	QPixmap pixmap(32, 32);
+	pixmap.fill(Qt::transparent);
+	QPainter p(&pixmap);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(QPen(QColor(255, 107, 87), 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	p.drawLine(QPointF(5, 22), QPointF(11, 22));
+	p.drawLine(QPointF(11, 22), QPointF(21, 10));
+	p.drawLine(QPointF(21, 10), QPointF(27, 10));
+	p.setPen(QPen(QColor(24, 28, 34), 1.4));
+	p.setBrush(QColor(255, 132, 115));
+	p.drawEllipse(QPointF(11, 22), 3.6, 3.6);
+	p.drawEllipse(QPointF(21, 10), 3.6, 3.6);
+	return pixmap;
+}
+
+//! Pencil icon for Ableton-style automation draw mode (B)
+QIcon automationDrawIcon()
+{
+	QPixmap pixmap(32, 32);
+	pixmap.fill(Qt::transparent);
+	QPainter p(&pixmap);
+	p.setRenderHint(QPainter::Antialiasing);
+	// Subtle stepped wave at bottom
+	p.setPen(QPen(QColor(255, 107, 87, 190), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	QPainterPath wave;
+	wave.moveTo(4, 26);
+	wave.lineTo(10, 26);
+	wave.lineTo(10, 21);
+	wave.lineTo(16, 21);
+	wave.lineTo(16, 26);
+	wave.lineTo(27, 26);
+	p.drawPath(wave);
+	// Angled pencil body
+	p.save();
+	p.translate(18, 12);
+	p.rotate(-45);
+	p.setPen(QPen(QColor(24, 28, 34), 1.3));
+	p.setBrush(QColor(255, 154, 118));
+	p.drawRoundedRect(QRectF(-7, -3.2, 15, 6.4), 1.5, 1.5);
+	// Pencil tip
+	QPainterPath tip;
+	tip.moveTo(-7, -3.2);
+	tip.lineTo(-12, 0);
+	tip.lineTo(-7, 3.2);
+	tip.closeSubpath();
+	p.setBrush(QColor(238, 226, 200));
+	p.drawPath(tip);
+	p.restore();
 	return pixmap;
 }
 
@@ -165,6 +224,16 @@ SongEditor::SongEditor( Song * song ) :
 	// snap changes are handled in zoomingChanged() and toggleProportionalSnap()
 	connect(m_snappingModel, &ComboBoxModel::dataChanged,
 		[this]() { m_timeLine->setSnapSize(getSnapSize()); });
+
+	connect(ConfigManager::inst(), &ConfigManager::valueChanged, this,
+		[this](const QString& cls, const QString& attr, const QString& val) {
+			if (cls == QLatin1String("ui") && attr == QLatin1String("abletonstyleautomation"))
+			{
+				const bool enabled = val.toInt() != 0;
+				setAutomationMode(enabled);
+				emit abletonStyleAutomationSettingChanged(enabled);
+			}
+		});
 
 
 	// add some essential widgets to global tool-bar
@@ -973,6 +1042,63 @@ bool SongEditor::knifeMode() const
 }
 
 
+bool SongEditor::abletonStyleAutomationEnabled()
+{
+	return ConfigManager::inst()->value("ui", "abletonstyleautomation", "0").toInt() != 0;
+}
+
+
+bool SongEditor::isAutomationMode() const
+{
+	return m_automationMode && abletonStyleAutomationEnabled();
+}
+
+
+bool SongEditor::isAutomationDrawMode() const
+{
+	return m_automationDrawMode && isAutomationMode();
+}
+
+
+void SongEditor::setAutomationMode(bool enabled)
+{
+	const bool next = enabled && abletonStyleAutomationEnabled();
+	if (m_automationMode == next) { return; }
+	m_automationMode = next;
+	if (!m_automationMode && m_automationDrawMode)
+	{
+		m_automationDrawMode = false;
+		emit automationDrawModeChanged(false);
+	}
+	emit automationModeChanged(m_automationMode);
+}
+
+
+void SongEditor::toggleAutomationMode()
+{
+	setAutomationMode(!isAutomationMode());
+}
+
+
+void SongEditor::setAutomationDrawMode(bool enabled)
+{
+	const bool next = enabled && abletonStyleAutomationEnabled();
+	if (next && !m_automationMode)
+	{
+		setAutomationMode(true);
+	}
+	if (m_automationDrawMode == next) { return; }
+	m_automationDrawMode = next;
+	emit automationDrawModeChanged(m_automationDrawMode);
+}
+
+
+void SongEditor::toggleAutomationDrawMode()
+{
+	setAutomationDrawMode(!isAutomationDrawMode());
+}
+
+
 
 
 int SongEditor::trackIndexFromSelectionPoint(int yPos)
@@ -1052,6 +1178,9 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	trackActionsToolBar->addAction( m_addPatternTrackAction );
 	trackActionsToolBar->addAction( m_addSampleTrackAction );
 	trackActionsToolBar->addAction( m_addAutomationTrackAction );
+	const bool abletonEnabled = SongEditor::abletonStyleAutomationEnabled();
+	m_addAutomationTrackAction->setVisible(!abletonEnabled);
+	m_addAutomationTrackAction->setEnabled(!abletonEnabled);
 
 
 	// Edit actions
@@ -1076,6 +1205,55 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	editActionsToolBar->addAction( m_drawModeAction );
 	editActionsToolBar->addAction( m_knifeModeAction );
 	editActionsToolBar->addAction( m_selectModeAction );
+
+	editActionsToolBar->addSeparator();
+	m_automationModeAction = new QAction(automationModeIcon(),
+		tr("Toggle automation view (A / Shift+A)"), this);
+	m_automationModeAction->setCheckable(true);
+	m_automationModeAction->setChecked(m_editor->isAutomationMode());
+	m_automationModeAction->setVisible(abletonEnabled);
+	m_automationModeAction->setEnabled(abletonEnabled);
+	connect(m_automationModeAction, &QAction::toggled, m_editor, &SongEditor::setAutomationMode);
+	connect(m_editor, &SongEditor::automationModeChanged, m_automationModeAction, [this](bool on) {
+		QSignalBlocker blocker(m_automationModeAction);
+		m_automationModeAction->setChecked(on);
+	});
+
+	m_automationDrawModeAction = new QAction(automationDrawIcon(),
+		tr("Toggle automation pencil/draw mode (B)\nDrag to draw across grid; Alt = freehand, Shift = stepped"), this);
+	m_automationDrawModeAction->setCheckable(true);
+	m_automationDrawModeAction->setChecked(m_editor->isAutomationDrawMode());
+	m_automationDrawModeAction->setVisible(abletonEnabled);
+	m_automationDrawModeAction->setEnabled(abletonEnabled);
+	connect(m_automationDrawModeAction, &QAction::toggled, m_editor, &SongEditor::setAutomationDrawMode);
+	connect(m_editor, &SongEditor::automationDrawModeChanged, m_automationDrawModeAction, [this](bool on) {
+		QSignalBlocker blocker(m_automationDrawModeAction);
+		m_automationDrawModeAction->setChecked(on);
+	});
+
+	connect(m_editor, &SongEditor::abletonStyleAutomationSettingChanged, this, [this](bool enabled) {
+		m_addAutomationTrackAction->setVisible(!enabled);
+		m_addAutomationTrackAction->setEnabled(!enabled);
+		m_automationModeAction->setVisible(enabled);
+		m_automationModeAction->setEnabled(enabled);
+		m_automationDrawModeAction->setVisible(enabled);
+		m_automationDrawModeAction->setEnabled(enabled);
+		{
+			QSignalBlocker blocker(m_automationModeAction);
+			m_automationModeAction->setChecked(m_editor->isAutomationMode());
+		}
+		{
+			QSignalBlocker blocker(m_automationDrawModeAction);
+			m_automationDrawModeAction->setChecked(m_editor->isAutomationDrawMode());
+		}
+	});
+	editActionsToolBar->addAction(m_automationModeAction);
+	editActionsToolBar->addAction(m_automationDrawModeAction);
+
+	if (qApp)
+	{
+		qApp->installEventFilter(this);
+	}
 
 	DropToolBar *timeLineToolBar = addDropToolBarToTop(tr("Timeline controls"));
 	m_editor->m_timeLine->addToolButtons(timeLineToolBar);
@@ -1174,6 +1352,60 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
 	connect(this, SIGNAL(resized()), m_editor, SLOT(updatePositionLine()));
+}
+
+
+SongEditorWindow::~SongEditorWindow()
+{
+	if (qApp)
+	{
+		qApp->removeEventFilter(this);
+	}
+}
+
+
+bool SongEditorWindow::eventFilter(QObject* watched, QEvent* event)
+{
+	if (event->type() == QEvent::KeyPress && SongEditor::abletonStyleAutomationEnabled())
+	{
+		if (!QApplication::activeModalWidget() && !QApplication::activePopupWidget())
+		{
+			const auto isTextInput = [](QObject* obj) -> bool {
+				return qobject_cast<QLineEdit*>(obj) != nullptr
+					|| qobject_cast<QTextEdit*>(obj) != nullptr
+					|| qobject_cast<QPlainTextEdit*>(obj) != nullptr
+					|| qobject_cast<QAbstractSpinBox*>(obj) != nullptr;
+			};
+
+			QWidget* fw = QApplication::focusWidget();
+			if (!isTextInput(watched) && !isTextInput(fw))
+			{
+				auto* ke = static_cast<QKeyEvent*>(event);
+				if (!ke->isAutoRepeat())
+				{
+					const Qt::KeyboardModifiers mods = ke->modifiers()
+						& (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ShiftModifier);
+					if (ke->key() == Qt::Key_A && (mods == Qt::NoModifier || mods == Qt::ShiftModifier))
+					{
+						m_editor->toggleAutomationMode();
+						ke->accept();
+						return true;
+					}
+					if (ke->key() == Qt::Key_B && mods == Qt::NoModifier && m_editor->isAutomationMode())
+					{
+						const bool inSongEditor = !fw || isAncestorOf(fw) || fw == this;
+						if (inSongEditor)
+						{
+							m_editor->toggleAutomationDrawMode();
+							ke->accept();
+							return true;
+						}
+					}
+				}
+			}
+		}
+	}
+	return Editor::eventFilter(watched, event);
 }
 
 QSize SongEditorWindow::sizeHint() const

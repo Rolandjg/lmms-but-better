@@ -350,6 +350,8 @@ void AutomationClip::removeNode(const TimePos & time)
 
 void AutomationClip::removeNodes(const int tick0, const int tick1)
 {
+	QMutexLocker m(&m_clipMutex);
+
 	if (tick0 == tick1)
 	{
 		removeNode(TimePos(tick0));
@@ -448,6 +450,19 @@ bool AutomationClip::setNodeTangent(const TimePos& time, bool outTangent, float 
 }
 
 
+bool AutomationClip::setSegmentCurve(const TimePos& time, float curve)
+{
+	QMutexLocker m(&m_clipMutex);
+
+	auto it = m_timeMap.find(time);
+	if (it == m_timeMap.end()) { return false; }
+
+	it.value().setCurve(curve);
+	emit dataChanged();
+	return true;
+}
+
+
 
 
 void AutomationClip::copyCurveFrom(const AutomationClip& source)
@@ -474,6 +489,17 @@ void AutomationClip::copyCurveFrom(const AutomationClip& source)
 	m_dragging = false;
 
 	updateLength();
+	emit dataChanged();
+}
+
+
+void AutomationClip::replaceTimeMap(const timeMap& map)
+{
+	QMutexLocker lock(&m_clipMutex);
+	m_timeMap = map;
+	for (auto& node : m_timeMap) { node.setClip(this); }
+	m_dragging = false;
+	generateTangents();
 	emit dataChanged();
 }
 
@@ -517,6 +543,7 @@ TimePos AutomationClip::setDragValue(
 		// We will set the tangents back to what they were if the node had
 		// its tangents locked
 		m_dragLockedTan = false;
+		m_dragCurve = 0.0f;
 
 		// Check if we already have a node on the position we are dragging
 		// and if we do, store the outValue so the discrete jump can be kept
@@ -524,6 +551,7 @@ TimePos AutomationClip::setDragValue(
 		timeMap::iterator it = m_timeMap.find(newTime);
 		if (it != m_timeMap.end())
 		{
+			m_dragCurve = it.value().getCurve();
 			// If we don't have a discrete jump, the outValue will be the
 			// same as the inValue
 			if (OFFSET(it) != 0)
@@ -564,14 +592,18 @@ TimePos AutomationClip::setDragValue(
 
 	// Set the tangents on the newly created node if they were locked
 	// before dragging
-	if (m_dragLockedTan)
+	if (m_dragLockedTan || std::abs(m_dragCurve) > 1e-5f)
 	{
 		timeMap::iterator it = m_timeMap.find(returnedPos);
 		if (it != m_timeMap.end())
 		{
-			it.value().setInTangent(m_dragInTan);
-			it.value().setOutTangent(m_dragOutTan);
-			it.value().setLockedTangents(true);
+			if (m_dragLockedTan)
+			{
+				it.value().setInTangent(m_dragInTan);
+				it.value().setOutTangent(m_dragOutTan);
+				it.value().setLockedTangents(true);
+			}
+			it.value().setCurve(m_dragCurve);
 		}
 	}
 
@@ -629,6 +661,32 @@ float AutomationClip::valueAt( const TimePos & _time ) const
 }
 
 
+std::optional<float> AutomationClip::valueAtHoldingFirst(const TimePos& _time) const
+{
+	QMutexLocker m(&m_clipMutex);
+	if (m_timeMap.isEmpty()) { return std::nullopt; }
+	if (_time.getTicks() < POS(m_timeMap.begin()))
+	{
+		return INVAL(m_timeMap.begin());
+	}
+	return valueAt(_time);
+}
+
+
+void AutomationClip::applyValueHoldingFirst(const TimePos& _time, AutomatedValueMap& valueMap) const
+{
+	QMutexLocker m(&m_clipMutex);
+	if (m_timeMap.isEmpty()) { return; }
+	const float val = (_time.getTicks() < POS(m_timeMap.begin()))
+		? INVAL(m_timeMap.begin())
+		: valueAt(_time);
+	for (const auto& model : m_objects)
+	{
+		if (model) { valueMap[model] = val; }
+	}
+}
+
+
 
 
 // This method will get the value at an offset from a node, so we use the outValue of
@@ -648,11 +706,20 @@ float AutomationClip::valueAt( timeMap::const_iterator v, int offset ) const
 	else if( m_progressionType == ProgressionType::Linear )
 	{
 		auto const nv = std::next(v);
-		float slope =
-			(INVAL(nv) - OUTVAL(v))
-			/ (POS(nv) - POS(v));
-
-		return OUTVAL(v) + offset * slope;
+		const float y0 = OUTVAL(v);
+		const float y1 = INVAL(nv);
+		const float spanTicks = static_cast<float>(POS(nv) - POS(v));
+		if (spanTicks <= 0.f) { return y0; }
+		const float t = std::clamp(static_cast<float>(offset) / spanTicks, 0.0f, 1.0f);
+		const float curve = CURVE(v);
+		if (std::abs(curve) < 1e-4f)
+		{
+			return y0 + t * (y1 - y0);
+		}
+		// Positive curve always bows upward in value, negative always bows downward
+		const float signedCurve = (y1 >= y0) ? curve : -curve;
+		const float exponent = std::exp2(-signedCurve * 4.0f);
+		return y0 + std::pow(t, exponent) * (y1 - y0);
 	}
 	else /* ProgressionType::CubicHermite */
 	{
@@ -724,6 +791,7 @@ void AutomationClip::flipY(int min, int max)
 		// the IN/OUT values and the min value
 		it.value().setInValue(min + inValDist);
 		it.value().setOutValue(min + outValDist);
+		it.value().setCurve(-CURVE(it));
 
 		changedTimeMap = true;
 	}
@@ -844,6 +912,10 @@ void AutomationClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 		element.setAttribute("inTan", INTAN(it));
 		element.setAttribute("outTan", OUTTAN(it));
 		element.setAttribute("lockedTan", static_cast<int>(LOCKEDTAN(it)));
+		if (std::abs(CURVE(it)) > 1e-5f)
+		{
+			element.setAttribute("curve", CURVE(it));
+		}
 		_this.appendChild( element );
 	}
 
@@ -871,6 +943,7 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 	bool shouldGenerateTangents = false;
 
 	clear();
+	m_idsToResolve.clear();
 
 	movePosition( _this.attribute( "pos" ).toInt() );
 	setName( _this.attribute( "name" ) );
@@ -912,6 +985,10 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 			{
 				shouldGenerateTangents = true;
 			}
+			if (element.hasAttribute("curve"))
+			{
+				m_timeMap[timeMapPos].setCurve(LocaleHelper::toFloat(element.attribute("curve")));
+			}
 		}
 		else if( element.tagName() == "object" )
 		{
@@ -936,6 +1013,7 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 	}
 
 	if (shouldGenerateTangents) { generateTangents(); }
+	emit dataChanged();
 }
 
 
@@ -1079,7 +1157,7 @@ void AutomationClip::resolveAllIDs()
 						JournallingObject* o = Engine::projectJournal()->journallingObject(id);
 						if( o && dynamic_cast<AutomatableModel *>( o ) )
 						{
-							a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
+							a->addObject( dynamic_cast<AutomatableModel *>( o ), true );
 						}
 						else
 						{
@@ -1088,7 +1166,7 @@ void AutomationClip::resolveAllIDs()
 							o = Engine::projectJournal()->journallingObject(ProjectJournal::idFromSave(id));
 							if( o && dynamic_cast<AutomatableModel *>( o ) )
 							{
-								a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
+								a->addObject( dynamic_cast<AutomatableModel *>( o ), true );
 							}
 							else
 							{
@@ -1097,7 +1175,7 @@ void AutomationClip::resolveAllIDs()
 								o = Engine::projectJournal()->journallingObject(ProjectJournal::idToSave(id));
 								if( o && dynamic_cast<AutomatableModel *>( o ) )
 								{
-									a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
+									a->addObject( dynamic_cast<AutomatableModel *>( o ), true );
 								}
 							}
 						}
@@ -1254,6 +1332,20 @@ std::vector<Track*> AutomationClip::combineAllTracks()
 
 	combinedTrackList.insert(combinedTrackList.end(), songTracks.begin(), songTracks.end());
 	combinedTrackList.insert(combinedTrackList.end(), patternStoreTracks.begin(), patternStoreTracks.end());
+	for (Track* track : songTracks)
+	{
+		if (AutomationTrack* inlineTrack = track->inlineAutomationTrack())
+		{
+			combinedTrackList.push_back(inlineTrack);
+		}
+	}
+	for (Track* track : patternStoreTracks)
+	{
+		if (AutomationTrack* inlineTrack = track->inlineAutomationTrack())
+		{
+			combinedTrackList.push_back(inlineTrack);
+		}
+	}
 	combinedTrackList.push_back(Engine::getSong()->globalAutomationTrack());
 
 	return combinedTrackList;

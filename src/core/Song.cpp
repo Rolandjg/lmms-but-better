@@ -796,7 +796,7 @@ void Song::insertBar()
 	for (Track* track: tracks())
 	{
 		// FIXME journal batch of tracks instead of each track individually
-		if (track->numOfClips() > 0) { track->addJournalCheckPoint(); }
+		if (track->numOfClips() > 0 || track->hasInlineAutomations()) { track->addJournalCheckPoint(); }
 		track->insertBar(getPlayPos(PlayMode::Song));
 	}
 	m_tracksMutex.unlock();
@@ -812,7 +812,7 @@ void Song::removeBar()
 	for (Track* track: tracks())
 	{
 		// FIXME journal batch of tracks instead of each track individually
-		if (track->numOfClips() > 0) { track->addJournalCheckPoint(); }
+		if (track->numOfClips() > 0 || track->hasInlineAutomations()) { track->addJournalCheckPoint(); }
 		track->removeBar(getPlayPos(PlayMode::Song));
 	}
 	m_tracksMutex.unlock();

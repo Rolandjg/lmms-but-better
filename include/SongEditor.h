@@ -83,7 +83,15 @@ public:
 	TimeLineWidget* timeLine() const { return m_timeLine; }
 	PositionLine* positionLine() const { return m_positionLine; }
 
+	static bool abletonStyleAutomationEnabled();
+	bool isAutomationMode() const;
+	bool isAutomationDrawMode() const;
+
 public slots:
+	void setAutomationMode(bool enabled);
+	void toggleAutomationMode();
+	void setAutomationDrawMode(bool enabled);
+	void toggleAutomationDrawMode();
 	void scrolled( int new_pos );
 	void selectRegionFromPixels(int xStart, int xEnd);
 	void stopSelectRegion();
@@ -174,12 +182,17 @@ private:
 	int m_rubberbandPixelsPerBar; //!< Pixels per bar when selection starts
 	int m_trackHeadWidth;
 	bool m_selectRegion;
+	bool m_automationMode = false;
+	bool m_automationDrawMode = false;
 
 	friend class SongEditorWindow;
 
 signals:
 	void pixelsPerBarChanged(float);
 	void proportionalSnapChanged();
+	void automationModeChanged(bool enabled);
+	void automationDrawModeChanged(bool enabled);
+	void abletonStyleAutomationSettingChanged(bool enabled);
 
 private:
 	WheelAccumulator m_wheelSteps;
@@ -193,6 +206,7 @@ class SongEditorWindow : public Editor
 	Q_OBJECT
 public:
 	SongEditorWindow( Song* song );
+	~SongEditorWindow() override;
 
 	QSize sizeHint() const override;
 
@@ -200,6 +214,7 @@ public:
 	void syncEditMode();
 
 protected:
+	bool eventFilter(QObject* watched, QEvent* event) override;
 	void resizeEvent( QResizeEvent * event ) override;
 	void changeEvent( QEvent * ) override;
 
@@ -228,6 +243,8 @@ private:
 	QAction* m_drawModeAction;
 	QAction* m_knifeModeAction;
 	QAction* m_selectModeAction;
+	QAction* m_automationModeAction;
+	QAction* m_automationDrawModeAction;
 	QAction* m_crtlAction;
 
 	AutomatableSlider * m_zoomingSlider;

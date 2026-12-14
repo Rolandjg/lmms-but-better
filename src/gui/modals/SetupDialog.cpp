@@ -107,6 +107,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 			"ui", "letpreviewsfinish").toInt()),
 	m_soloLegacyBehavior(ConfigManager::inst()->value(
 			"app", "sololegacybehavior", "0").toInt()),
+	m_abletonStyleAutomation(ConfigManager::inst()->value(
+			"ui", "abletonstyleautomation", "0").toInt()),
 	m_trackDeletionWarning(ConfigManager::inst()->value(
 			"ui", "trackdeletionwarning", "1").toInt()),
 	m_mixerChannelDeletionWarning(ConfigManager::inst()->value(
@@ -254,6 +256,8 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		m_letPreviewsFinish, SLOT(toggleLetPreviewsFinish(bool)), false);
 	addCheckBox(tr("Mute automation tracks during solo"), guiGroupBox, guiGroupLayout,
 		m_soloLegacyBehavior, SLOT(toggleSoloLegacyBehavior(bool)), false);
+	addCheckBox(tr("Enable Ableton-style inline track automation"), guiGroupBox, guiGroupLayout,
+		m_abletonStyleAutomation, SLOT(toggleAbletonStyleAutomation(bool)), false);
 	addCheckBox(tr("Show warning when deleting tracks"), guiGroupBox, guiGroupLayout,
 		m_trackDeletionWarning, SLOT(toggleTrackDeletionWarning(bool)), false);
 	addCheckBox(tr("Show warning when deleting a mixer channel that is in use"), guiGroupBox, guiGroupLayout,
@@ -1003,6 +1007,8 @@ void SetupDialog::accept()
 					QString::number(m_letPreviewsFinish));
 	ConfigManager::inst()->setValue("app", "sololegacybehavior",
 					QString::number(m_soloLegacyBehavior));
+	ConfigManager::inst()->setValue("ui", "abletonstyleautomation",
+					QString::number(m_abletonStyleAutomation));
 	ConfigManager::inst()->setValue("ui", "trackdeletionwarning",
 					QString::number(m_trackDeletionWarning));
 	ConfigManager::inst()->setValue("ui", "mixerchanneldeletionwarning",
@@ -1179,6 +1185,12 @@ void SetupDialog::setLanguage(int lang)
 void SetupDialog::toggleSoloLegacyBehavior(bool enabled)
 {
 	m_soloLegacyBehavior = enabled;
+}
+
+
+void SetupDialog::toggleAbletonStyleAutomation(bool enabled)
+{
+	m_abletonStyleAutomation = enabled;
 }
 
 

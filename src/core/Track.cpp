@@ -74,6 +74,15 @@ Track::~Track()
 	}
 
 	m_trackContainer->removeTrack( this );
+
+	if (m_inlineAutomationTrack)
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		m_activeInlineAutomation = nullptr;
+		delete m_inlineAutomationTrack;
+		m_inlineAutomationTrack = nullptr;
+	}
+
 	unlock();
 }
 
@@ -192,6 +201,25 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 	{
 		clip->saveState(doc, element);
 	}
+
+	if (m_inlineAutomationTrack && !m_inlineAutomationTrack->getClips().empty())
+	{
+		QDomElement inlineEl = doc.createElement("inlineautomations");
+		bool savedAny = false;
+		for (const auto& clip : m_inlineAutomationTrack->getClips())
+		{
+			auto* ac = dynamic_cast<AutomationClip*>(clip);
+			if (ac && ac->hasAutomation() && !ac->objects().empty())
+			{
+				ac->saveState(doc, inlineEl);
+				savedAny = true;
+			}
+		}
+		if (savedAny)
+		{
+			element.appendChild(inlineEl);
+		}
+	}
 }
 
 
@@ -236,6 +264,7 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	{
 		auto guard = Engine::audioEngine()->requestChangesGuard();
 		deleteClips();
+		clearInlineAutomations();
 	}
 
 	QDomNode node = element.firstChild();
@@ -246,6 +275,10 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 			if( node.nodeName() == nodeName() )
 			{
 				loadTrackSpecificSettings( node.toElement() );
+			}
+			else if (node.nodeName() == QLatin1String("inlineautomations"))
+			{
+				loadInlineAutomations(node.toElement());
 			}
 			else if( node.nodeName() != "muted"
 			&& node.nodeName() != "solo"
@@ -424,6 +457,37 @@ void Track::insertBar( const TimePos & pos )
 			clip->movePosition(clip->startPosition() + TimePos::ticksPerBar());
 		}
 	}
+
+	if (m_inlineAutomationTrack)
+	{
+		const int cutTick = pos.getTicks();
+		const int barTicks = TimePos::ticksPerBar();
+		for (Clip* clip : m_inlineAutomationTrack->getClips())
+		{
+			auto* ac = dynamic_cast<AutomationClip*>(clip);
+			if (!ac || !ac->hasAutomation()) { continue; }
+			const auto& tm = ac->getTimeMap();
+			AutomationClip::timeMap shifted;
+			bool changed = false;
+			for (auto it = tm.constBegin(); it != tm.constEnd(); ++it)
+			{
+				const int oldPos = POS(it);
+				const int newPos = (oldPos >= cutTick) ? (oldPos + barTicks) : oldPos;
+				if (newPos != oldPos) { changed = true; }
+				AutomationNode node(ac, INVAL(it), OUTVAL(it), newPos);
+				node.setInTangent(INTAN(it));
+				node.setOutTangent(OUTTAN(it));
+				node.setLockedTangents(LOCKEDTAN(it));
+				node.setCurve(CURVE(it));
+				shifted[newPos] = node;
+			}
+			if (changed)
+			{
+				ac->replaceTimeMap(shifted);
+				ac->changeLength(std::max(TimePos(4, 0), ac->timeMapLength()));
+			}
+		}
+	}
 }
 
 
@@ -438,6 +502,50 @@ void Track::removeBar( const TimePos & pos )
 		if (clip->startPosition() >= pos)
 		{
 			clip->movePosition(clip->startPosition() - TimePos::ticksPerBar());
+		}
+	}
+
+	if (m_inlineAutomationTrack)
+	{
+		const int barTicks = TimePos::ticksPerBar();
+		const int cutTick = pos.getTicks();
+		const int keepBefore = std::max(0, cutTick - barTicks);
+		const int shiftFrom = std::max(cutTick, barTicks);
+		for (Clip* clip : m_inlineAutomationTrack->getClips())
+		{
+			auto* ac = dynamic_cast<AutomationClip*>(clip);
+			if (!ac || !ac->hasAutomation()) { continue; }
+			const auto& tm = ac->getTimeMap();
+			AutomationClip::timeMap shifted;
+			bool changed = false;
+			for (auto it = tm.constBegin(); it != tm.constEnd(); ++it)
+			{
+				const int oldPos = POS(it);
+				if (oldPos < keepBefore)
+				{
+					shifted[oldPos] = it.value();
+				}
+				else if (oldPos >= shiftFrom)
+				{
+					const int newPos = oldPos - barTicks;
+					changed = true;
+					AutomationNode node(ac, INVAL(it), OUTVAL(it), newPos);
+					node.setInTangent(INTAN(it));
+					node.setOutTangent(OUTTAN(it));
+					node.setLockedTangents(LOCKEDTAN(it));
+					node.setCurve(CURVE(it));
+					shifted[newPos] = node;
+				}
+				else
+				{
+					changed = true;
+				}
+			}
+			if (changed)
+			{
+				ac->replaceTimeMap(shifted);
+				ac->changeLength(std::max(TimePos(4, 0), ac->timeMapLength()));
+			}
 		}
 	}
 }
@@ -533,6 +641,218 @@ void Track::setColor(const std::optional<QColor>& color)
 BoolModel *Track::getMutedModel()
 {
 	return &m_mutedModel;
+}
+
+
+bool Track::hasInlineAutomations() const
+{
+	return m_inlineAutomationTrack && !m_inlineAutomationTrack->getClips().empty();
+}
+
+
+std::vector<AutomationClip*> Track::inlineAutomations() const
+{
+	std::vector<AutomationClip*> result;
+	if (!m_inlineAutomationTrack) { return result; }
+	for (Clip* clip : m_inlineAutomationTrack->getClips())
+	{
+		if (auto* ac = dynamic_cast<AutomationClip*>(clip))
+		{
+			result.push_back(ac);
+		}
+	}
+	return result;
+}
+
+
+AutomationClip* Track::inlineAutomationForModel(const AutomatableModel* model) const
+{
+	if (!model || !m_inlineAutomationTrack) { return nullptr; }
+	for (Clip* clip : m_inlineAutomationTrack->getClips())
+	{
+		if (auto* ac = dynamic_cast<AutomationClip*>(clip))
+		{
+			for (const auto& obj : ac->objects())
+			{
+				if (obj == model) { return ac; }
+			}
+		}
+	}
+	return nullptr;
+}
+
+
+AutomationClip* Track::ensureInlineAutomation(AutomatableModel* model)
+{
+	if (!model || !supportsInlineAutomation()) { return nullptr; }
+
+	if (auto* existing = inlineAutomationForModel(model))
+	{
+		setActiveInlineAutomation(existing);
+		return existing;
+	}
+
+	AutomationClip* clip = nullptr;
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		if (!m_inlineAutomationTrack)
+		{
+			m_inlineAutomationTrack = new AutomationTrack(m_trackContainer, true);
+		}
+		clip = new AutomationClip(m_inlineAutomationTrack);
+		clip->setProgressionType(AutomationClip::ProgressionType::Linear);
+		clip->setAutoResize(false);
+		clip->movePosition(TimePos(0));
+		clip->changeLength(TimePos(4, 0));
+		clip->addObject(model);
+	}
+
+	m_activeInlineAutomation = clip;
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+	emit inlineAutomationsChanged();
+	emit activeInlineAutomationChanged();
+	return clip;
+}
+
+
+void Track::removeInlineAutomation(AutomationClip* clip)
+{
+	if (!clip || !m_inlineAutomationTrack) { return; }
+
+	const auto& clips = m_inlineAutomationTrack->getClips();
+	if (std::find(clips.begin(), clips.end(), clip) == clips.end()) { return; }
+
+	const bool wasActive = (m_activeInlineAutomation == clip);
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		if (wasActive)
+		{
+			m_activeInlineAutomation = nullptr;
+		}
+		delete clip;
+	}
+
+	if (wasActive)
+	{
+		const auto remaining = inlineAutomations();
+		m_activeInlineAutomation = remaining.empty() ? nullptr : remaining.front();
+	}
+
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+	emit inlineAutomationsChanged();
+	if (wasActive)
+	{
+		emit activeInlineAutomationChanged();
+	}
+}
+
+
+void Track::clearInlineAutomations()
+{
+	if (!m_inlineAutomationTrack) { return; }
+	const bool hadAny = !m_inlineAutomationTrack->getClips().empty();
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		m_activeInlineAutomation = nullptr;
+		m_inlineAutomationTrack->deleteClips();
+	}
+	if (hadAny)
+	{
+		emit inlineAutomationsChanged();
+		emit activeInlineAutomationChanged();
+	}
+}
+
+
+AutomationClip* Track::activeInlineAutomation() const
+{
+	if (m_activeInlineAutomation) { return m_activeInlineAutomation; }
+	if (m_inlineAutomationTrack)
+	{
+		for (Clip* clip : m_inlineAutomationTrack->getClips())
+		{
+			if (auto* ac = dynamic_cast<AutomationClip*>(clip))
+			{
+				return ac;
+			}
+		}
+	}
+	return nullptr;
+}
+
+
+void Track::setActiveInlineAutomation(AutomationClip* clip)
+{
+	if (m_activeInlineAutomation == clip) { return; }
+	if (clip && m_inlineAutomationTrack)
+	{
+		const auto& clips = m_inlineAutomationTrack->getClips();
+		if (std::find(clips.begin(), clips.end(), clip) == clips.end()) { return; }
+	}
+	else if (clip)
+	{
+		return;
+	}
+	m_activeInlineAutomation = clip;
+	emit activeInlineAutomationChanged();
+}
+
+
+void Track::cycleInlineAutomation(int delta)
+{
+	const auto list = inlineAutomations();
+	if (list.empty()) { return; }
+
+	const auto* current = activeInlineAutomation();
+	int idx = 0;
+	for (int i = 0; i < static_cast<int>(list.size()); ++i)
+	{
+		if (list[i] == current)
+		{
+			idx = i;
+			break;
+		}
+	}
+	const int n = static_cast<int>(list.size());
+	const int nextIdx = ((idx + delta) % n + n) % n;
+	setActiveInlineAutomation(list[nextIdx]);
+}
+
+
+void Track::loadInlineAutomations(const QDomElement& element)
+{
+	if (!supportsInlineAutomation()) { return; }
+
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		if (!m_inlineAutomationTrack)
+		{
+			m_inlineAutomationTrack = new AutomationTrack(m_trackContainer, true);
+		}
+
+		QDomNode node = element.firstChild();
+		while (!node.isNull())
+		{
+			if (node.isElement() && node.nodeName() == AutomationClip::classNodeName())
+			{
+				auto* clip = new AutomationClip(m_inlineAutomationTrack);
+				clip->restoreState(node.toElement());
+				clip->setAutoResize(false);
+			}
+			node = node.nextSibling();
+		}
+	}
+
+	const auto list = inlineAutomations();
+	m_activeInlineAutomation = list.empty() ? nullptr : list.front();
+	emit inlineAutomationsChanged();
+	emit activeInlineAutomationChanged();
 }
 
 void Track::setName(const QString& newName)

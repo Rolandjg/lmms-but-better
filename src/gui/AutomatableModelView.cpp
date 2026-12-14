@@ -31,9 +31,12 @@
 #include "ControllerConnection.h"
 #include "embed.h"
 #include "GuiApplication.h"
+#include "InlineAutomationOverlay.h"
 #include "KeyboardShortcuts.h"
 #include "MainWindow.h"
+#include "SongEditor.h"
 #include "StringPairDrag.h"
+#include "Track.h"
 #include "Clipboard.h"
 
 #include "AutomationEditor.h"
@@ -119,6 +122,24 @@ void AutomatableModelView::addDefaultActions( QMenu* menu )
 		menu->addAction( embed::getIcon( "controller" ),
 							AutomatableModel::tr("Connect to controller..."),
 							amvSlots, SLOT(execConnectionDialog()));
+	}
+
+	if (SongEditor::abletonStyleAutomationEnabled())
+	{
+		if (Track* ownerTrack = findOwningSongTrack(model))
+		{
+			menu->addSeparator();
+			QPointer<AutomatableModel> modelPtr(model);
+			QPointer<Track> trackPtr(ownerTrack);
+			menu->addAction(embed::getIcon("automation"),
+				AutomatableModel::tr("Automate on track"),
+				[modelPtr, trackPtr]() {
+					if (modelPtr && trackPtr)
+					{
+						showInlineAutomationForModel(modelPtr, trackPtr);
+					}
+				});
+		}
 	}
 }
 

@@ -99,6 +99,7 @@ SET(LMMS_SRCS
 
 	gui/tracks/AutomationTrackView.cpp
 	gui/tracks/FadeButton.cpp
+	gui/tracks/InlineAutomationOverlay.cpp
 	gui/tracks/InstrumentTrackView.cpp
 	gui/tracks/PatternTrackView.cpp
 	gui/tracks/SampleTrackView.cpp

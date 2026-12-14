@@ -26,7 +26,9 @@
 #include "TrackView.h"
 
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyleOption>
@@ -39,6 +41,8 @@
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "FadeButton.h"
+#include "InlineAutomationOverlay.h"
+#include "SongEditor.h"
 #include "StringPairDrag.h"
 #include "Track.h"
 #include "TrackGrip.h"
@@ -178,6 +182,13 @@ void TrackView::modelChanged()
 
 void TrackView::dragEnterEvent( QDragEnterEvent * dee )
 {
+	if (SongEditor::abletonStyleAutomationEnabled()
+		&& !m_trackContainerView->fixedClips()
+		&& m_track && m_track->supportsInlineAutomation()
+		&& StringPairDrag::processDragEnterEvent(dee, QStringLiteral("automatable_model")))
+	{
+		return;
+	}
 	StringPairDrag::processDragEnterEvent( dee, "track_" +
 					QString::number( static_cast<int>(m_track->type()) ) );
 }
@@ -187,6 +198,10 @@ void TrackView::dragEnterEvent( QDragEnterEvent * dee )
 
 void TrackView::dropEvent( QDropEvent * de )
 {
+	if (handleInlineAutomationDrop(this, de))
+	{
+		return;
+	}
 	QString type = StringPairDrag::decodeKey( de );
 	QString value = StringPairDrag::decodeValue( de );
 	if( type == ( "track_" + QString::number( static_cast<int>(m_track->type()) ) ) )
@@ -309,6 +324,12 @@ void TrackView::mouseReleaseEvent( QMouseEvent * me )
 
 void TrackView::wheelEvent(QWheelEvent* we)
 {
+	if (auto* overlay = m_trackContentWidget.inlineAutomationOverlay();
+		overlay && overlay->handleAltWheelSwitch(we))
+	{
+		return;
+	}
+
 	// Note: we add the values because one of them will be 0. If the alt modifier
 	// is pressed x is non-zero and otherwise y.
 	const int deltaY = we->angleDelta().x() + we->angleDelta().y();
@@ -326,6 +347,22 @@ void TrackView::wheelEvent(QWheelEvent* we)
 }
 
 
+
+
+void TrackView::contextMenuEvent(QContextMenuEvent* cme)
+{
+	if (SongEditor::abletonStyleAutomationEnabled()
+		&& !m_trackContainerView->fixedClips()
+		&& m_track && m_track->supportsInlineAutomation())
+	{
+		QMenu menu(this);
+		populateInlineAutomationMenu(&menu, this);
+		menu.exec(cme->globalPos());
+		cme->accept();
+		return;
+	}
+	QWidget::contextMenuEvent(cme);
+}
 
 
 void TrackView::paintEvent( QPaintEvent * pe )

@@ -42,6 +42,7 @@ namespace gui
 {
 
 class ClipView;  // IWYU pragma: keep
+class InlineAutomationOverlay;
 class TrackView;
 
 class TrackContentWidget : public QWidget, public JournallingObject
@@ -117,6 +118,8 @@ public:
 	//! @brief Return the end position of the trackContentWidget in Bars.
 	//! @param posStart The starting position of the Widget (from getPosition())
 	TimePos endPosition(const TimePos& posStart);
+
+	InlineAutomationOverlay* inlineAutomationOverlay() const { return m_inlineAutomationOverlay; }
 
 	QBrush darkerColor() const { return m_darkerColor; }
 	QBrush lighterColor() const { return m_lighterColor; }
@@ -215,6 +218,7 @@ private:
 	void rebuildBackground();
 
 	TrackView * m_trackView;
+	InlineAutomationOverlay* m_inlineAutomationOverlay = nullptr;
 
 	using clipViewVector = QVector<ClipView*>;
 	clipViewVector m_clipViews;

@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <QColor>
+#include <QPointer>
 
 #include "AutomatableModel.h"
 #include "JournallingObject.h"
@@ -38,6 +39,8 @@
 namespace lmms
 {
 
+class AutomationClip;
+class AutomationTrack;
 class TimePos;
 class TrackContainer;
 class Clip;
@@ -267,6 +270,23 @@ public:
 	
 	BoolModel* getMutedModel();
 
+	// Inline (Ableton-style) track automation
+	bool supportsInlineAutomation() const
+	{
+		return m_type != Type::Automation && m_type != Type::HiddenAutomation;
+	}
+	AutomationTrack* inlineAutomationTrack() const { return m_inlineAutomationTrack; }
+	bool hasInlineAutomations() const;
+	std::vector<AutomationClip*> inlineAutomations() const;
+	AutomationClip* inlineAutomationForModel(const AutomatableModel* model) const;
+	AutomationClip* ensureInlineAutomation(AutomatableModel* model);
+	void removeInlineAutomation(AutomationClip* clip);
+	void clearInlineAutomations();
+	AutomationClip* activeInlineAutomation() const;
+	void setActiveInlineAutomation(AutomationClip* clip);
+	void cycleInlineAutomation(int delta);
+	virtual AutomatableModel* defaultInlineAutomationModel() { return nullptr; }
+
 public slots:
 	virtual void setName(const QString& newName);
 
@@ -305,6 +325,7 @@ private:
 	//! @param presetMode Indicates if a preset or a full track is loaded
 	//! @todo Load the track height.
 	void loadTrack(const QDomElement& element, bool presetMode);
+	void loadInlineAutomations(const QDomElement& element);
 
 private:
 	TrackContainer* m_trackContainer;
@@ -322,6 +343,9 @@ private:
 
 	clipVector m_clips;
 
+	AutomationTrack* m_inlineAutomationTrack = nullptr;
+	QPointer<AutomationClip> m_activeInlineAutomation;
+
 	QMutex m_processingLock;
 	
 	std::optional<QColor> m_color;
@@ -334,6 +358,8 @@ signals:
 	void nameChanged();
 	void clipAdded( lmms::Clip * );
 	void colorChanged();
+	void inlineAutomationsChanged();
+	void activeInlineAutomationChanged();
 } ;
 
 

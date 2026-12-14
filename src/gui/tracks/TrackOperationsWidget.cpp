@@ -46,11 +46,13 @@
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "Engine.h"
+#include "InlineAutomationOverlay.h"
 #include "InstrumentTrackView.h"
 #include "lmms_math.h"
 #include "KeyboardShortcuts.h"
 #include "SampleTrack.h"
 #include "Song.h"
+#include "SongEditor.h"
 #include "StringPairDrag.h"
 #include "Track.h"
 #include "TrackContainerView.h"
@@ -336,6 +338,20 @@ void TrackOperationsWidget::openTrackOpsMenu()
 
 void TrackOperationsWidget::addAutomationTrack()
 {
+	if (SongEditor::abletonStyleAutomationEnabled()
+		&& !m_trackView->trackContainerView()->fixedClips()
+		&& m_trackView->getTrack()->supportsInlineAutomation())
+	{
+		QPointer<Track> track(m_trackView->getTrack());
+		if (!track) { return; }
+		TrackAutomationDialog dialog(track, m_trackView->window());
+		dialog.setWindowTitle(tr("Automation — %1").arg(track->name()));
+		if (dialog.exec() == QDialog::Accepted && dialog.selectedModel() && track)
+		{
+			showInlineAutomationForModel(dialog.selectedModel(), track);
+		}
+		return;
+	}
 	quickAddAutomationTrack(m_trackView);
 }
 
@@ -354,9 +370,20 @@ void TrackOperationsWidget::updateMenu()
 	bool addedQuickActions = false;
 	if (track->type() != Track::Type::Automation && track->type() != Track::Type::HiddenAutomation)
 	{
-		toMenu->addAction(embed::getIcon("add_automation"),
-			tr("Add automation track…"),
-			this, &TrackOperationsWidget::addAutomationTrack);
+		if (SongEditor::abletonStyleAutomationEnabled() && !m_trackView->trackContainerView()->fixedClips())
+		{
+			toMenu->addAction(embed::getIcon("add_automation"),
+				tr("Add automation…"),
+				this, &TrackOperationsWidget::addAutomationTrack);
+			QMenu* autoMenu = toMenu->addMenu(embed::getIcon("automation"), tr("Automation"));
+			populateInlineAutomationMenu(autoMenu, m_trackView);
+		}
+		else
+		{
+			toMenu->addAction(embed::getIcon("add_automation"),
+				tr("Add automation track…"),
+				this, &TrackOperationsWidget::addAutomationTrack);
+		}
 		addedQuickActions = true;
 	}
 	if (QMenu* fxMenu = buildQuickAddEffectMenu(m_trackView, toMenu))

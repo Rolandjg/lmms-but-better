@@ -24,6 +24,8 @@
  */
 
 
+#include <algorithm>
+
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QProgressDialog>
@@ -31,6 +33,7 @@
 #include <QWriteLocker>
 
 #include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "embed.h"
 #include "TrackContainer.h"
 #include "PatternClip.h"
@@ -238,8 +241,15 @@ void TrackContainer::removeTrack( Track * _track )
 
 void TrackContainer::moveTrack(Track* track, int indexTo)
 {
-	m_tracks.erase(std::find(m_tracks.begin(), m_tracks.end(), track));
-	m_tracks.insert(m_tracks.begin() + indexTo, track);
+	{
+		// The audio thread reads m_tracks under a read lock
+		QWriteLocker lockTracksAccess(&m_tracksMutex);
+		const auto it = std::find(m_tracks.begin(), m_tracks.end(), track);
+		if (it == m_tracks.end()) { return; }
+		m_tracks.erase(it);
+		indexTo = std::clamp(indexTo, 0, static_cast<int>(m_tracks.size()));
+		m_tracks.insert(m_tracks.begin() + indexTo, track);
+	}
 
 	emit trackMoved();
 }
@@ -313,6 +323,24 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 	}
 
 	AutomatedValueMap valueMap;
+
+	// Evaluate track-owned inline (Ableton-style) automation envelopes across the full song timeline.
+	// Applied before explicit AutomationTrack clips so clip-based overrides still take precedence if mixed.
+	if (clipNum < 0)
+	{
+		for (Track* track : tracks)
+		{
+			if (track->isMuted()) { continue; }
+			AutomationTrack* inlineTrack = track->inlineAutomationTrack();
+			if (!inlineTrack || inlineTrack->isMuted()) { continue; }
+			for (Clip* inlineClip : inlineTrack->getClips())
+			{
+				auto* p = dynamic_cast<AutomationClip*>(inlineClip);
+				if (!p || p->isMuted()) { continue; }
+				p->applyValueHoldingFirst(time, valueMap);
+			}
+		}
+	}
 
 	Q_ASSERT(std::is_sorted(clips.begin(), clips.end(), Clip::comparePosition));
 

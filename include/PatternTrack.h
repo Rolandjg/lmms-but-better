@@ -86,6 +86,8 @@ public:
 	FloatModel* swingModel() { return &m_swingModel; }
 	const FloatModel* swingModel() const { return &m_swingModel; }
 
+	AutomatableModel* defaultInlineAutomationModel() override { return &m_swingModel; }
+
 protected:
 	inline QString nodeName() const override
 	{
