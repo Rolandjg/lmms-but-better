@@ -38,6 +38,7 @@ SET(LMMS_PLUGIN_LIST
 	DualFilter
 	DynamicsProcessor
 	Eq
+	Filter
 	Flanger
 	FormantShifter
 	FrequencyShifter

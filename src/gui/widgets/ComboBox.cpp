@@ -67,9 +67,18 @@ ComboBox::ComboBox( QWidget * _parent, const QString & _name ) :
 
 
 
+void ComboBox::activate(int value)
+{
+	model()->setValue(value);
+	emit activated(model()->value());
+}
+
+
+
+
 void ComboBox::selectNext()
 {
-	model()->setValue(model()->value() + 1);
+	activate(model()->value() + 1);
 }
 
 
@@ -77,7 +86,7 @@ void ComboBox::selectNext()
 
 void ComboBox::selectPrevious()
 {
-	model()->setValue(model()->value() - 1);
+	activate(model()->value() - 1);
 }
 
 
@@ -130,10 +139,10 @@ void ComboBox::keyPressEvent(QKeyEvent* event)
 			selectPrevious();
 			break;
 		case Qt::Key_Home:
-			model()->setValue(model()->minValue());
+			activate(model()->minValue());
 			break;
 		case Qt::Key_End:
-			model()->setValue(model()->maxValue());
+			activate(model()->maxValue());
 			break;
 		case Qt::Key_Space:
 		case Qt::Key_Return:
@@ -257,7 +266,7 @@ void ComboBox::wheelEvent( QWheelEvent* event )
 	if( model() )
 	{
 		const int direction = -m_wheelSteps.steps(event) * (event->inverted() ? -1 : 1);
-		if (direction != 0) { model()->setValue(model()->value() + direction); }
+		if (direction != 0) { activate(model()->value() + direction); }
 		update();
 		event->accept();
 	}
@@ -270,7 +279,7 @@ void ComboBox::setItem( QAction* item )
 {
 	if( model() )
 	{
-		model()->setValue(item->data().toInt());
+		activate(item->data().toInt());
 	}
 }
 

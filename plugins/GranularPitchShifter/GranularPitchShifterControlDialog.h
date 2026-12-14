@@ -22,12 +22,14 @@
  *
  */
 
-#ifndef LMMS_GRANULAR_PITCH_SHIFTER_CONTROLS_H
-#define LMMS_GRANULAR_PITCH_SHIFTER_CONTROLS_H
-
-#include "EffectControlDialog.h"
+#ifndef LMMS_GRANULAR_PITCH_SHIFTER_CONTROL_DIALOG_H
+#define LMMS_GRANULAR_PITCH_SHIFTER_CONTROL_DIALOG_H
 
 #include <QTextEdit>
+#include <QWidget>
+
+#include "EffectControlDialog.h"
+#include "WheelAccumulator.h"
 
 namespace lmms
 {
@@ -37,15 +39,58 @@ class GranularPitchShifterControls;
 namespace gui
 {
 
+//! Live grain cloud, pitch shift, and window envelope visualizer with direct drag/scroll control
+class PitchShifterDisplay : public QWidget
+{
+	Q_OBJECT
+public:
+	PitchShifterDisplay(GranularPitchShifterControls* controls, QWidget* parent);
+
+	QSize sizeHint() const override { return QSize(560, 158); }
+
+protected:
+	void paintEvent(QPaintEvent*) override;
+	void mousePressEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
+	void mouseDoubleClickEvent(QMouseEvent* event) override;
+	void wheelEvent(QWheelEvent* event) override;
+
+private:
+	void tick();
+	QRectF plotRect() const;
+
+	GranularPitchShifterControls* m_controls;
+	bool m_dragging = false;
+	bool m_fineDrag = false;
+	enum class DragAxis { None, Vertical, Horizontal };
+	DragAxis m_dragAxis = DragAxis::None;
+	static constexpr int DragDeadZonePx = 4;
+	QPoint m_dragStart;
+	float m_startPitch = 0.f;
+	float m_startFine = 0.f;
+	float m_startSpray = 0.f;
+	double m_animTime = 0.0;
+	float m_smoothEnergy = 0.f;
+	static constexpr int StaleTickLimit = 8; // ~250 ms at the 33 ms tick
+	unsigned m_lastSerial = 0;
+	int m_staleTicks = 0;
+	bool m_liveStale = true;
+	WheelAccumulator m_wheelSteps;
+};
+
+
 class GranularPitchShifterControlDialog : public EffectControlDialog
 {
 	Q_OBJECT
 public:
 	GranularPitchShifterControlDialog(GranularPitchShifterControls* controls);
 	~GranularPitchShifterControlDialog() override = default;
+
 public slots:
 	void showHelpWindow();
 };
+
 
 class GranularPitchShifterHelpView : public QTextEdit
 {
@@ -66,4 +111,4 @@ private:
 
 } // namespace lmms
 
-#endif // LMMS_GRANULAR_PITCH_SHIFTER_CONTROLS_H
+#endif // LMMS_GRANULAR_PITCH_SHIFTER_CONTROL_DIALOG_H

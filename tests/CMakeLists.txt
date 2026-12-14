@@ -15,6 +15,7 @@ set(LMMS_TESTS
 	src/core/LoudnessAnalyzerTest.cpp
 	src/core/LimiterDspTest.cpp
 	src/core/DetuneDspTest.cpp
+	src/core/FilterDspTest.cpp
 	src/core/FormantDspTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/SwingTest.cpp
@@ -48,6 +49,8 @@ set(LMMS_TESTS
 	src/gui/TrackQuickActionsTest.cpp
 	src/gui/PluginBrowserTest.cpp
 	src/gui/EmbedIconTest.cpp
+	src/gui/SingleFilterViewTest.cpp
+	src/gui/GranularPitchShifterViewTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -234,6 +237,16 @@ set_tests_properties(WorkspaceControlsTest PROPERTIES
 
 set_tests_properties(EmbedIconTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2"
+	TIMEOUT 60)
+
+set_target_properties(SingleFilterViewTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(SingleFilterViewTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
+set_target_properties(GranularPitchShifterViewTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(GranularPitchShifterViewTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
 set_target_properties(SampleMapWindowTest PROPERTIES ENABLE_EXPORTS ON)
