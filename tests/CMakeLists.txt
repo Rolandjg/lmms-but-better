@@ -47,6 +47,7 @@ set(LMMS_TESTS
 	src/gui/AudioRecorderWindowTest.cpp
 	src/gui/TrackQuickActionsTest.cpp
 	src/gui/PluginBrowserTest.cpp
+	src/gui/EmbedIconTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -229,6 +230,10 @@ set_tests_properties(SongEditorShortcutsTest PROPERTIES
 
 set_tests_properties(WorkspaceControlsTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+	TIMEOUT 60)
+
+set_tests_properties(EmbedIconTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2"
 	TIMEOUT 60)
 
 set_target_properties(SampleMapWindowTest PROPERTIES ENABLE_EXPORTS ON)

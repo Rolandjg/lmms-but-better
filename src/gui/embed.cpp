@@ -318,7 +318,9 @@ private:
 				{
 					if (QPixmap cached; QPixmapCache::find(m_name, &cached) && cached.size() == physical)
 					{
-						return cached.toImage();
+						auto image = cached.toImage();
+						image.setDevicePixelRatio(1.0);
+						return image;
 					}
 				}
 				return renderSvg(info.path, logical, dpr);
@@ -327,6 +329,7 @@ private:
 
 		// Raster artwork: integer upscales stay pixel-crisp, anything else is smoothed
 		auto image = getIconPixmap(m_name.toStdString(), -1, -1, m_xpm).toImage();
+		image.setDevicePixelRatio(1.0);
 		if (image.size() == physical) { return image; }
 		const bool integerUpscale = physical.width() % image.width() == 0 && physical.height() % image.height() == 0
 			&& physical.width() / image.width() == physical.height() / image.height();
