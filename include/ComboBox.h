@@ -70,6 +70,11 @@ public slots:
 	void selectNext();
 	void selectPrevious();
 
+signals:
+	//! Emitted whenever the user picks an item (menu, click, keys, wheel), even when the
+	//! picked item is already the current one. Not emitted for programmatic model changes.
+	void activated(int index);
+
 
 protected:
 	void contextMenuEvent( QContextMenuEvent* event ) override;
@@ -92,6 +97,7 @@ private:
 	bool m_pressed;
 
 	void showMenu();
+	void activate(int value);
 
 
 private slots:
