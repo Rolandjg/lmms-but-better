@@ -48,6 +48,7 @@ namespace lmms
 
 class AudioBusHandle;
 class AudioResampler;
+class PlayHandle;
 class SampleClip;
 class SampleTrack;
 
@@ -192,7 +193,7 @@ public:
 
 	bool highPassEnabled() const { return m_hpfEnabled.load(std::memory_order_relaxed); }
 	void setHighPassEnabled(bool enabled);
-	float highPassCutoffHz() const { return m_hpfCutoffHz; }
+	float highPassCutoffHz() const { return m_hpfCutoffHz.load(std::memory_order_relaxed); }
 	void setHighPassCutoffHz(float hz);
 
 	bool noiseGateEnabled() const { return m_gateEnabled.load(std::memory_order_relaxed); }
@@ -291,7 +292,7 @@ private slots:
 
 private:
 	void setState(State newState);
-	void updateHpfCoefficients(sample_rate_t sampleRate);
+	void updateHpfCoefficients(sample_rate_t sampleRate, float cutoffHz);
 	void beginActualRecording(TimePos startPos);
 	void finalizeRecording(bool discard);
 	SampleTrack* resolveOrCreateTargetTrack();
@@ -321,11 +322,7 @@ private:
 	std::atomic<int> m_channelModeAtomic{static_cast<int>(ChannelMode::MonoLeft)};
 	std::atomic<float> m_inputGainLinear{1.0f};
 	std::atomic<bool> m_hpfEnabled{true};
-	std::atomic<float> m_hpfB0{1.0f};
-	std::atomic<float> m_hpfB1{0.0f};
-	std::atomic<float> m_hpfB2{0.0f};
-	std::atomic<float> m_hpfA1{0.0f};
-	std::atomic<float> m_hpfA2{0.0f};
+	std::atomic<float> m_hpfCutoffHz{80.0f};
 	std::atomic<bool> m_gateEnabled{false};
 	std::atomic<float> m_gateThresholdLinear{0.01f};
 	std::atomic<bool> m_limiterEnabled{true};
@@ -334,6 +331,11 @@ private:
 	std::atomic<float> m_monitorVolume{0.7f};
 
 	// Filter & gate state (capture callback thread only)
+	float m_hpfB0 = 1.0f;
+	float m_hpfB1 = 0.0f;
+	float m_hpfB2 = 0.0f;
+	float m_hpfA1 = 0.0f;
+	float m_hpfA2 = 0.0f;
 	float m_hpfX1[2] = {0.0f, 0.0f};
 	float m_hpfX2[2] = {0.0f, 0.0f};
 	float m_hpfY1[2] = {0.0f, 0.0f};
@@ -341,6 +343,7 @@ private:
 	float m_gateEnv = 0.0f;
 	float m_gateGain = 1.0f;
 	sample_rate_t m_hpfPreparedRate = 0;
+	float m_hpfPreparedCutoff = -1.0f;
 
 	// Real-time metering & scope
 	std::atomic<float> m_peakLeft{0.0f};
@@ -358,7 +361,6 @@ private:
 	RecordingMode m_recordingMode = RecordingMode::OverdubWithSong;
 	MonitorMode m_monitorMode = MonitorMode::Off;
 	float m_inputGainDb = 0.0f;
-	float m_hpfCutoffHz = 80.0f;
 	float m_gateThresholdDb = -45.0f;
 	int m_countInBars = 1;
 	bool m_metronomeDuringRecord = true;
@@ -406,6 +408,7 @@ private:
 
 	// Input monitoring handle
 	std::unique_ptr<AudioBusHandle> m_monitorBusHandle;
+	PlayHandle* m_monitorPlayHandle = nullptr;
 	std::shared_ptr<std::atomic<bool>> m_monitorStopFlag;
 	std::shared_ptr<std::atomic<bool>> m_monitorAliveFlag;
 	std::shared_ptr<std::atomic<float>> m_monitorGainAtom;

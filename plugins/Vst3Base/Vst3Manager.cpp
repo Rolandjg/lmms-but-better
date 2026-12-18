@@ -247,7 +247,7 @@ QStringList Vst3Manager::searchPaths()
 
 
 
-const std::vector<Vst3ClassInfo>& Vst3Manager::classes()
+std::vector<Vst3ClassInfo> Vst3Manager::classes()
 {
 	std::lock_guard<std::recursive_mutex> lock{m_mutex};
 	scanIfNeeded();
@@ -257,10 +257,10 @@ const std::vector<Vst3ClassInfo>& Vst3Manager::classes()
 
 
 
-const Vst3ClassInfo* Vst3Manager::findByUid(const QString& uid, const QString& fileHint)
+std::optional<Vst3ClassInfo> Vst3Manager::findByUid(const QString& uid, const QString& fileHint)
 {
 	std::lock_guard<std::recursive_mutex> lock{m_mutex};
-	if (uid.isEmpty()) { return nullptr; }
+	if (uid.isEmpty()) { return std::nullopt; }
 	// Prefer the project/browser's exact module: native and bridged builds
 	// may share a class UID. Also avoids scanning unrelated plugins when
 	// loading a known module directly.
@@ -270,17 +270,17 @@ const Vst3ClassInfo* Vst3Manager::findByUid(const QString& uid, const QString& f
 		scanModule(canonical);
 		for (const auto& info : m_classes)
 		{
-			if (info.uid == uid && info.modulePath == canonical) { return &info; }
+			if (info.uid == uid && info.modulePath == canonical) { return info; }
 		}
 	}
 
 	scanIfNeeded();
 	for (const auto& info : m_classes)
 	{
-		if (info.uid == uid) { return &info; }
+		if (info.uid == uid) { return info; }
 	}
 
-	return nullptr;
+	return std::nullopt;
 }
 
 

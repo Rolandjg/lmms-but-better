@@ -426,8 +426,12 @@ lmms--gui--TrackOperationsWidget QPushButton::menu-indicator {
 	image: none;
 }
 
-lmms--gui--TrackOperationsWidget QPushButton {
-	image: url("resources:gear.svg");
+QPushButton#btn-track-remove {
+	image: url("resources:track_remove.svg");
+}
+
+QPushButton#btn-track-menu {
+	image: url("resources:track_menu.svg");
 }
 
 QPushButton#btn-mute,

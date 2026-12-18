@@ -213,7 +213,10 @@ void SampleClip::setSampleFile(const QString& sf)
 		const auto stamp = fileStamp(sf);
 		auto buffer = cachedBuffer(sf, stamp, 1.0, 1.0);
 		if (!buffer) { buffer = SampleBuffer::fromFile(sf); }
-		m_sample = Sample(std::move(buffer));
+		{
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			m_sample = Sample(std::move(buffer));
+		}
 		m_fileStamp = stamp;
 		m_resampleRatio = 1.0;
 		m_stretchRatio = 1.0;
@@ -247,8 +250,10 @@ void SampleClip::toggleRecord()
 void SampleClip::playbackPositionChanged()
 {
 	Engine::audioEngine()->removePlayHandlesOfTypes( getTrack(), PlayHandle::Type::SamplePlayHandle );
-	auto st = dynamic_cast<SampleTrack*>(getTrack());
-	st->setPlayingClips( false );
+	if (auto* st = dynamic_cast<SampleTrack*>(getTrack()))
+	{
+		st->setPlayingClips( false );
+	}
 }
 
 
@@ -368,6 +373,39 @@ void SampleClip::setStartTimeOffset(const TimePos& startTimeOffset)
 TimePos SampleClip::sampleLength() const
 {
 	return static_cast<int>(m_sample.sampleSize() / Engine::framesPerTick(m_sample.sampleRate()));
+}
+
+
+std::pair<tick_t, tick_t> SampleClip::slipOffsetBounds() const
+{
+	const tick_t current = startTimeOffset().getTicks();
+	const tick_t clipLen = length().getTicks();
+	const tick_t sampleLen = sampleLength().getTicks();
+	if (m_sample.sampleSize() == 0 || clipLen <= 0 || sampleLen <= 0)
+	{
+		return {current, current};
+	}
+
+	const tick_t baseMin = std::min<tick_t>(0, clipLen - sampleLen);
+	const tick_t baseMax = std::max<tick_t>(0, clipLen - sampleLen);
+	return {std::min(baseMin, current), std::max(baseMax, current)};
+}
+
+
+bool SampleClip::slipStartTimeOffset(tick_t deltaTicks)
+{
+	if (deltaTicks == 0) { return false; }
+
+	const auto [minOff, maxOff] = slipOffsetBounds();
+	const tick_t current = startTimeOffset().getTicks();
+	const tick_t clamped = std::clamp<tick_t>(current + deltaTicks, minOff, maxOff);
+	if (clamped == current) { return false; }
+
+	setAutoResize(false);
+	setStartTimeOffset(TimePos(clamped));
+	playbackPositionChanged();
+	Engine::getSong()->setModified();
+	return true;
 }
 
 
@@ -495,7 +533,10 @@ void SampleClip::loadSettings( const QDomElement & _this )
 			Engine::audioEngine()->outputSampleRate();
 
 		auto buffer = SampleBuffer::fromBase64(_this.attribute("data"), sampleRate);
-		m_sample = Sample(std::move(buffer));
+		{
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			m_sample = Sample(std::move(buffer));
+		}
 	}
 	changeLength( _this.attribute( "len" ).toInt() );
 	setMuted( _this.attribute( "muted" ).toInt() );
@@ -507,9 +548,10 @@ void SampleClip::loadSettings( const QDomElement & _this )
 		setColor(QColor{_this.attribute("color")});
 	}
 
-	if(_this.hasAttribute("reversed"))
+	const bool reversed = _this.hasAttribute("reversed");
+	if (m_sample.reversed() != reversed)
 	{
-		m_sample.setReversed(true);
+		m_sample.setReversed(reversed);
 		emit wasReversed(); // tell SampleClipView to update the view
 	}
 

@@ -71,6 +71,10 @@ public:
 	}
 
 	TimePos sampleLength() const;
+	//! Inclusive [min, max] bounds for startTimeOffset() when slip-editing this clip
+	std::pair<tick_t, tick_t> slipOffsetBounds() const;
+	//! Shift startTimeOffset() by @p deltaTicks, clamped to slipOffsetBounds(). Returns true if changed.
+	bool slipStartTimeOffset(tick_t deltaTicks);
 	void setSampleStartFrame( f_cnt_t startFrame );
 	void setSamplePlayLength( f_cnt_t length );
 	void setStartTimeOffset(const TimePos& startTimeOffset) override;

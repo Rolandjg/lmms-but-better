@@ -1631,8 +1631,18 @@ void ScriptApi::registerClipMethods()
 			maxStep = std::max(maxStep, v.toInt());
 		}
 		clip->clearNotes();
-		const int bars = maxStep / 16 + 1;
-		while (clip->length().getTicks() < bars * DefaultTicksPerBar) { clip->addSteps(); }
+		const int bars = std::max(1, maxStep / 16 + 1);
+		const tick_t targetTicks = bars * DefaultTicksPerBar;
+		for (int guard = 0; clip->length().getTicks() < targetTicks && guard < bars; ++guard)
+		{
+			const tick_t before = clip->length().getTicks();
+			clip->addSteps();
+			if (clip->length().getTicks() <= before)
+			{
+				clip->changeLength(TimePos(targetTicks));
+				break;
+			}
+		}
 		for (int s : steps)
 		{
 			Note n(TimePos(stepTicks), TimePos(s * stepTicks), key, vol);

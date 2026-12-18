@@ -51,6 +51,8 @@ public:
 	PluginBrowser( QWidget * _parent );
 	~PluginBrowser() override;
 
+	void stopLoader();
+
 private slots:
 	void onFilterChanged( const QString & filter );
 
@@ -63,7 +65,6 @@ private:
 	};
 
 	void startAsyncLoad();
-	void stopLoader();
 	void onLoadProgress(int done, int total, const QString& status);
 	void onNativePluginDiscovered(const Plugin::Descriptor* desc);
 	void onSubPluginsDiscovered(const Plugin::Descriptor* desc,

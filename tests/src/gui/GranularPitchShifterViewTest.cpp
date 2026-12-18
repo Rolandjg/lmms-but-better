@@ -316,6 +316,14 @@ private slots:
 		}
 	}
 
+	void helpWindowTeardownDoesNotDeleteStaticObject()
+	{
+		// Opening the help window reparents GranularPitchShifterHelpView under MainWindow's MDI area.
+		// Previously it was a function-local static, causing a heap-corruption crash when ~MainWindow() deleted it.
+		QVERIFY(QMetaObject::invokeMethod(m_dialog, "showHelpWindow"));
+		QApplication::processEvents();
+	}
+
 	void cleanupTestCase()
 	{
 		delete m_dialog;

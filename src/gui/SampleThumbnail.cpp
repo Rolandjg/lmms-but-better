@@ -107,72 +107,163 @@ SampleThumbnail::SampleThumbnail(const Sample& sample)
 
 void SampleThumbnail::visualize(VisualizeParameters parameters, QPainter& painter) const
 {
+	if (!m_buffer || m_buffer->empty() || !m_thumbnailCache) { return; }
+
 	const auto& sampleRect = parameters.sampleRect;
 	const auto& viewportRect = parameters.viewportRect.isNull() ? sampleRect : parameters.viewportRect;
 
 	const auto renderRect = sampleRect.intersected(viewportRect);
-	if (renderRect.isNull()) { return; }
+	if (renderRect.isNull() || sampleRect.width() <= 0) { return; }
 
 	const auto sampleRange = parameters.sampleEnd - parameters.sampleStart;
 	if (sampleRange <= 0.0f || sampleRange > 1.0f) { return; }
 
-	const auto targetThumbnailWidth = static_cast<int>(sampleRect.width() / sampleRange);
+	const auto rawTargetWidth = std::llround(sampleRect.width() / static_cast<double>(sampleRange));
+	const auto targetThumbnailWidth = static_cast<int>(std::clamp<qint64>(rawTargetWidth, 0, std::numeric_limits<int>::max() / 2));
+	if (targetThumbnailWidth <= 0) { return; }
+
 	const auto finerThumbnail = std::find_if(m_thumbnailCache->rbegin(), m_thumbnailCache->rend(),
-		[&](const auto& thumbnail) { return thumbnail.width() >= targetThumbnailWidth; });
+		[&](const auto& thumbnail) { return thumbnail.width() > 0 && static_cast<int>(thumbnail.width()) >= targetThumbnailWidth; });
 
 	const auto useOriginalBuffer = finerThumbnail == m_thumbnailCache->rend();
-	const auto drawOriginalBuffer = static_cast<size_t>(targetThumbnailWidth) == m_buffer->size();
 
 	painter.save();
 	painter.setRenderHint(QPainter::Antialiasing, true);
 
-	const auto thumbnailBeginForward = std::max<int>(renderRect.x() - sampleRect.x(), parameters.sampleStart * targetThumbnailWidth);
-	const auto thumbnailEndForward = std::max<int>(renderRect.x() + renderRect.width() - sampleRect.x(), parameters.sampleEnd * targetThumbnailWidth);
+	const int startOffsetCol = static_cast<int>(std::floor(parameters.sampleStart * targetThumbnailWidth));
+	const int endLimitCol = static_cast<int>(std::ceil(parameters.sampleEnd * targetThumbnailWidth));
+	const auto thumbnailBeginForward = std::max<int>(
+		(renderRect.x() - sampleRect.x()) + startOffsetCol,
+		startOffsetCol);
+	const auto thumbnailEndForward = std::min<int>(
+		(renderRect.x() + renderRect.width() - sampleRect.x()) + startOffsetCol,
+		endLimitCol);
+	if (thumbnailBeginForward >= thumbnailEndForward)
+	{
+		painter.restore();
+		return;
+	}
+
+	const double centerY = renderRect.y() + renderRect.height() * 0.5;
+	const double yScale = (renderRect.height() * 0.5) * parameters.amplification;
+
+	if (useOriginalBuffer)
+	{
+		const std::size_t totalFrames = m_buffer->size();
+		const SampleFrame* frames = m_buffer->data();
+		const double framesPerPixel = static_cast<double>(totalFrames) / targetThumbnailWidth;
+
+		if (framesPerPixel < 1.0)
+		{
+			// Sub-frame zoom: draw a crisp connected polyline directly through the audio samples
+			const double startCol = std::max(0.0, static_cast<double>(thumbnailBeginForward) - 1.0);
+			const double endCol = std::min(static_cast<double>(targetThumbnailWidth), static_cast<double>(thumbnailEndForward) + 1.0);
+			const double colToFrameA = parameters.reversed ? (targetThumbnailWidth - endCol) : startCol;
+			const double colToFrameB = parameters.reversed ? (targetThumbnailWidth - startCol) : endCol;
+			const std::size_t firstFrame = static_cast<std::size_t>(std::clamp(std::floor(colToFrameA * framesPerPixel), 0.0, static_cast<double>(totalFrames - 1)));
+			const std::size_t lastFrame = static_cast<std::size_t>(std::clamp(std::ceil(colToFrameB * framesPerPixel), static_cast<double>(firstFrame), static_cast<double>(totalFrames - 1)));
+
+			const auto frameToX = [&](std::size_t frameIdx) -> double {
+				const double col = (static_cast<double>(frameIdx) + 0.5) / framesPerPixel;
+				const double displayCol = parameters.reversed ? (targetThumbnailWidth - col) : col;
+				return sampleRect.x() + displayCol - parameters.sampleStart * targetThumbnailWidth;
+			};
+
+			QPolygonF poly;
+			poly.reserve(static_cast<int>(lastFrame - firstFrame + 1));
+			if (parameters.reversed)
+			{
+				for (std::size_t f = lastFrame + 1; f-- > firstFrame;)
+				{
+					const float mono = 0.5f * (frames[f].left() + frames[f].right());
+					poly.append(QPointF(frameToX(f), centerY - mono * yScale));
+				}
+			}
+			else
+			{
+				for (std::size_t f = firstFrame; f <= lastFrame; ++f)
+				{
+					const float mono = 0.5f * (frames[f].left() + frames[f].right());
+					poly.append(QPointF(frameToX(f), centerY - mono * yScale));
+				}
+			}
+			if (poly.size() >= 2)
+			{
+				painter.drawPolyline(poly);
+			}
+			else if (poly.size() == 1)
+			{
+				painter.drawPoint(poly.first());
+			}
+		}
+		else
+		{
+			// 1..5 frames per pixel: exact min/max from the original stereo frames with gap-free vertical bridges
+			const int advanceThumbnailBy = parameters.reversed ? -1 : 1;
+			int i = parameters.reversed ? (targetThumbnailWidth - thumbnailBeginForward - 1) : thumbnailBeginForward;
+			const int iEnd = parameters.reversed ? (targetThumbnailWidth - thumbnailEndForward - 1) : thumbnailEndForward;
+
+			bool hasPrev = false;
+			double prevMinY = centerY;
+			double prevMaxY = centerY;
+
+			for (int x = renderRect.x(); x < renderRect.x() + renderRect.width() && i != iEnd; ++x, i += advanceThumbnailBy)
+			{
+				if (i < 0 || i >= targetThumbnailWidth) { continue; }
+				const auto beginFrame = std::clamp<std::size_t>(
+					static_cast<std::size_t>(std::floor(i * framesPerPixel)), 0, totalFrames - 1);
+				const auto endFrame = std::clamp<std::size_t>(
+					static_cast<std::size_t>(std::ceil((i + 1) * framesPerPixel)), beginFrame + 1, totalFrames);
+
+				float minPeak = frames[beginFrame].left();
+				float maxPeak = minPeak;
+				for (std::size_t f = beginFrame; f < endFrame; ++f)
+				{
+					minPeak = std::min({minPeak, frames[f].left(), frames[f].right()});
+					maxPeak = std::max({maxPeak, frames[f].left(), frames[f].right()});
+				}
+
+				double yTop = centerY - maxPeak * yScale;
+				double yBot = centerY - minPeak * yScale;
+				if (hasPrev)
+				{
+					if (yBot < prevMinY) { yBot = prevMinY; }
+					if (yTop > prevMaxY) { yTop = prevMaxY; }
+				}
+				painter.drawLine(QPointF(x, yTop), QPointF(x, yBot));
+				prevMinY = centerY - maxPeak * yScale;
+				prevMaxY = centerY - minPeak * yScale;
+				hasPrev = true;
+			}
+		}
+
+		painter.restore();
+		return;
+	}
+
 	const auto thumbnailBegin = parameters.reversed ? targetThumbnailWidth - thumbnailBeginForward - 1 : thumbnailBeginForward;
-	const auto thumbnailEnd = parameters.reversed ? targetThumbnailWidth - thumbnailEndForward : thumbnailEndForward;
+	const auto thumbnailEnd = parameters.reversed ? targetThumbnailWidth - thumbnailEndForward - 1 : thumbnailEndForward;
 	const auto advanceThumbnailBy = parameters.reversed ? -1 : 1;
 
-	const auto finerThumbnailWidth = useOriginalBuffer ? m_buffer->size() : finerThumbnail->width();
+	const auto finerThumbnailWidth = finerThumbnail->width();
 	const auto finerThumbnailScaleFactor = static_cast<double>(finerThumbnailWidth) / targetThumbnailWidth;
-	const auto yScale = renderRect.height() / 2 * parameters.amplification;
 
 	for (auto x = renderRect.x(), i = thumbnailBegin; x < renderRect.x() + renderRect.width() && i != thumbnailEnd;
 		++x, i += advanceThumbnailBy)
 	{
-		if (useOriginalBuffer && drawOriginalBuffer)
-		{
-			const auto value = m_buffer->data()->data()[i];
-			painter.drawPoint(x, renderRect.center().y() - value * yScale);
-			continue;
-		}
-		else
-		{
-			const auto beginIndex = std::clamp<size_t>(std::floor(i * finerThumbnailScaleFactor), 0, finerThumbnail->width() - 1);
-			const auto endIndex = std::clamp<size_t>(std::ceil((i + 1) * finerThumbnailScaleFactor), 0, finerThumbnail->width() - 1);
+		if (i < 0 || i >= targetThumbnailWidth) { continue; }
+		const auto beginIndex = std::clamp<std::size_t>(
+			static_cast<std::size_t>(std::floor(i * finerThumbnailScaleFactor)), 0, finerThumbnailWidth - 1);
+		const auto endIndex = std::clamp<std::size_t>(
+			static_cast<std::size_t>(std::ceil((i + 1) * finerThumbnailScaleFactor)), beginIndex + 1, finerThumbnailWidth);
 
-			auto minPeak = 0.f;
-			auto maxPeak = 0.f;
+		const auto beginAggregationAt = finerThumbnail->data() + beginIndex;
+		const auto endAggregationAt = finerThumbnail->data() + endIndex;
+		const auto peak = std::accumulate(beginAggregationAt, endAggregationAt, Thumbnail::Peak{});
 
-			if (useOriginalBuffer)
-			{
-				const auto flatBuffer = m_buffer->data()->data();
-				const auto [min, max] = std::minmax_element(flatBuffer + beginIndex, flatBuffer + endIndex);
-				minPeak = *min;
-				maxPeak = *max;
-			}
-			else
-			{
-				const auto beginAggregationAt = finerThumbnail->data() + beginIndex;
-				const auto endAggregationAt = finerThumbnail->data() + endIndex;
-				const auto peak = std::accumulate(beginAggregationAt, endAggregationAt, Thumbnail::Peak{});
-				minPeak = peak.min;
-				maxPeak = peak.max;
-			}
-
-			const auto yMin = renderRect.center().y() - minPeak * yScale;
-			const auto yMax = renderRect.center().y() - maxPeak * yScale;
-			painter.drawLine(x, yMin, x, yMax);
-		}
+		const auto yMin = centerY - peak.min * yScale;
+		const auto yMax = centerY - peak.max * yScale;
+		painter.drawLine(QPointF(x, yMin), QPointF(x, yMax));
 	}
 
 	painter.restore();

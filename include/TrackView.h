@@ -50,7 +50,7 @@ class TrackContainerView;
 
 
 const int DEFAULT_SETTINGS_WIDGET_WIDTH = 296;
-const int TRACK_OP_WIDTH = 78;
+const int TRACK_OP_WIDTH = 100;
 // This shaves 150-ish pixels off track buttons,
 // ruled from config: ui.compacttrackbuttons
 const int DEFAULT_SETTINGS_WIDGET_WIDTH_COMPACT = 172;
@@ -114,6 +114,10 @@ public:
 	//!
 	//! Currently instrument track and sample track supports it
 	virtual QMenu* createMixerMenu(QString title, QString newMixerLabel);
+
+	//! @brief Replace this track's contents from a track-level drag-and-drop.
+	//! @return true if the drop was handled and accepted.
+	virtual bool handleTrackReplaceDrop(QDropEvent* de, bool droppedOnLabel);
 
 
 public slots:

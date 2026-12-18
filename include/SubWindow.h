@@ -154,6 +154,18 @@ private:
 	//! the window title to m_windowTitle (which is a QLabel)
 	void adjustTitleBar();
 
+	//! Handles hovering and dragging the window's edges to resize it. Qt's own frame handling only shows the resize
+	//! cursor over the thin frame itself, while a press just inside it could still resize the window. This filter
+	//! uses one hit test for both, so the cursor always matches what a click will do.
+	class EdgeResizeFilter;
+	friend class EdgeResizeFilter;
+
+	//! Whether the window can currently be resized by dragging its edges
+	bool canEdgeResize() const;
+
+	//! The edges a point (in this window's coordinates) would resize, or none
+	Qt::Edges resizeEdgesAt(const QPoint& pos) const;
+
 private slots:
 	void focusChanged( QMdiSubWindow * subWindow );
 };

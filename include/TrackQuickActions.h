@@ -25,6 +25,7 @@
 
 #include <QDialog>
 #include <QIcon>
+#include <QPointer>
 #include <QString>
 #include <vector>
 
@@ -56,7 +57,7 @@ class TrackView;
 //! One automatable parameter belonging to a track (instrument param/macro, track control, effect param, etc.)
 struct LMMS_EXPORT AutomatableParamEntry
 {
-	AutomatableModel* model = nullptr;
+	QPointer<AutomatableModel> model;
 	QString name;
 	QString group;
 	QString category;
@@ -99,7 +100,7 @@ class LMMS_EXPORT TrackAutomationDialog : public QDialog
 public:
 	explicit TrackAutomationDialog(Track* track, QWidget* parent = nullptr);
 
-	AutomatableModel* selectedModel() const { return m_selectedModel; }
+	AutomatableModel* selectedModel() const { return m_selectedModel.data(); }
 
 	//! Exposed for tests
 	void setCategoryFilter(const QString& category);
@@ -120,7 +121,7 @@ private:
 
 	std::vector<AutomatableParamEntry> m_allEntries;
 	QString m_activeCategory;
-	AutomatableModel* m_selectedModel = nullptr;
+	QPointer<AutomatableModel> m_selectedModel;
 
 	QLineEdit* m_filterEdit = nullptr;
 	QButtonGroup* m_categoryGroup = nullptr;

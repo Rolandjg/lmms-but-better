@@ -201,6 +201,16 @@ void AudioEngine::renderStageNoteSetup()
 {
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::NoteSetup);
 
+	// Absorb any play handles queued from MIDI/GUI threads before clearing or removing
+	// so clearInternal() and m_playHandlesToRemove never miss newly queued handles.
+	for (LocklessListElement* e = m_newPlayHandles.popList(); e;)
+	{
+		m_playHandles += e->value;
+		LocklessListElement* next = e->next;
+		m_newPlayHandles.free(e);
+		e = next;
+	}
+
 	if( m_clearSignal )
 	{
 		m_clearSignal = false;
@@ -500,21 +510,20 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 {
 	if (!ph) { return; }
 	requestChangeInModel();
-	// Check m_newPlayHandles and m_playHandles BEFORE dereferencing ph,
-	// in case it was already removed and deleted (e.g. under high load).
-	LocklessListElement* foundNew = nullptr;
-	LocklessListElement* foundNewPrev = nullptr;
-	for (LocklessListElement* e = m_newPlayHandles.first(), *ePrev = nullptr; e; ePrev = e, e = e->next)
+	// Atomically detach m_newPlayHandles (via popList) so we never race with
+	// concurrent lock-free push() calls from OS MIDI threads.
+	for (LocklessListElement* e = m_newPlayHandles.popList(); e;)
 	{
-		if (e->value == ph)
-		{
-			foundNew = e;
-			foundNewPrev = ePrev;
-			break;
-		}
+		m_playHandles += e->value;
+		LocklessListElement* next = e->next;
+		m_newPlayHandles.free(e);
+		e = next;
 	}
+
+	// Check m_playHandles BEFORE dereferencing ph,
+	// in case it was already removed and deleted (e.g. under high load).
 	PlayHandleList::Iterator it = std::find(m_playHandles.begin(), m_playHandles.end(), ph);
-	if (!foundNew && it == m_playHandles.end())
+	if (it == m_playHandles.end())
 	{
 		doneChangeInModel();
 		return;
@@ -525,29 +534,15 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 	if (ph->affinityMatters() && ph->affinity() == QThread::currentThread())
 	{
 		ph->audioBusHandle()->removePlayHandle(ph);
-		if (foundNew)
-		{
-			if (foundNewPrev)
-			{
-				foundNewPrev->next = foundNew->next;
-			}
-			else
-			{
-				m_newPlayHandles.setFirst(foundNew->next);
-			}
-			m_newPlayHandles.free(foundNew);
-		}
-		if (it != m_playHandles.end())
-		{
-			m_playHandles.erase(it);
-		}
+		m_playHandles.erase(it);
+		m_playHandlesToRemove.removeAll(ph);
 		if (ph->type() == PlayHandle::Type::NotePlayHandle)
 		{
 			NotePlayHandleManager::release(dynamic_cast<NotePlayHandle*>(ph));
 		}
 		else { delete ph; }
 	}
-	else
+	else if (std::find(m_playHandlesToRemove.begin(), m_playHandlesToRemove.end(), ph) == m_playHandlesToRemove.end())
 	{
 		m_playHandlesToRemove.push_back(ph);
 	}
@@ -560,30 +555,14 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types types)
 {
 	requestChangeInModel();
-	// A newly created instrument can be replaced or deleted before the next
-	// audio period moves its play handle into m_playHandles. Remove queued
-	// handles too, otherwise they retain a pointer to the deleted instrument.
-	for (LocklessListElement* entry = m_newPlayHandles.first(), *previous = nullptr; entry;)
+	// Atomically detach m_newPlayHandles so queued handles for a deleted/reloaded
+	// instrument are also removed without racing concurrent MIDI push() calls.
+	for (LocklessListElement* e = m_newPlayHandles.popList(); e;)
 	{
-		auto* next = entry->next;
-		auto* handle = entry->value;
-
-		if (handle->isFromTrack(track) && (handle->type() & types))
-		{
-			if (previous) { previous->next = next; }
-			else { m_newPlayHandles.setFirst(next); }
-
-			m_newPlayHandles.free(entry);
-			handle->audioBusHandle()->removePlayHandle(handle);
-
-			if (handle->type() == PlayHandle::Type::NotePlayHandle)
-			{
-				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(handle));
-			}
-			else { delete handle; }
-		}
-		else { previous = entry; }
-		entry = next;
+		m_playHandles += e->value;
+		LocklessListElement* next = e->next;
+		m_newPlayHandles.free(e);
+		e = next;
 	}
 
 	PlayHandleList::Iterator it = m_playHandles.begin();
@@ -591,12 +570,14 @@ void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types type
 	{
 		if ((*it)->isFromTrack(track) && ((*it)->type() & types))
 		{
-			(*it)->audioBusHandle()->removePlayHandle(*it);
-			if((*it)->type() == PlayHandle::Type::NotePlayHandle)
+			PlayHandle* ph = *it;
+			ph->audioBusHandle()->removePlayHandle(ph);
+			m_playHandlesToRemove.removeAll(ph);
+			if (ph->type() == PlayHandle::Type::NotePlayHandle)
 			{
-				NotePlayHandleManager::release((NotePlayHandle*)*it);
+				NotePlayHandleManager::release(static_cast<NotePlayHandle*>(ph));
 			}
-			else delete *it;
+			else delete ph;
 			it = m_playHandles.erase(it);
 		}
 		else

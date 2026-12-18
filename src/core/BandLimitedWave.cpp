@@ -77,7 +77,7 @@ bool loadWaveMipMapFast(QFile& file, WaveMipMap& waveMipMap)
 } // namespace
 
 std::array<WaveMipMap, BandLimitedWave::NumWaveforms> BandLimitedWave::s_waveforms = {  };
-bool BandLimitedWave::s_wavesGenerated = false;
+std::atomic<bool> BandLimitedWave::s_wavesGenerated{false};
 QString BandLimitedWave::s_wavetableDir = "";
 
 
@@ -112,10 +112,10 @@ void BandLimitedWave::generateWaves()
 {
 	using namespace std::numbers;
 	// Fast lock-free check when already initialized
-	if (s_wavesGenerated) { return; }
+	if (s_wavesGenerated.load(std::memory_order_acquire)) { return; }
 
 	std::lock_guard<std::mutex> lock(s_bandLimitedWaveMutex);
-	if (s_wavesGenerated) { return; }
+	if (s_wavesGenerated.load(std::memory_order_relaxed)) { return; }
 
 
 	// set wavetable directory
@@ -267,7 +267,7 @@ void BandLimitedWave::generateWaves()
 	}
 
 // set the generated flag so we don't load/generate them again needlessly
-	s_wavesGenerated = true;
+	s_wavesGenerated.store(true, std::memory_order_release);
 
 
 // generate files, serialize mipmaps as QDataStreams and save them on disk

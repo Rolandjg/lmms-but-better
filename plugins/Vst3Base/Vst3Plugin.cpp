@@ -295,7 +295,7 @@ Vst3Plugin::Vst3Plugin(Model* model, const QString& uid, const QString& fileHint
 	QObject(model),
 	m_model(model)
 {
-	const Vst3ClassInfo* info = Vst3Manager::instance()->findByUid(uid, fileHint);
+	const auto info = Vst3Manager::instance()->findByUid(uid, fileHint);
 	if (!info)
 	{
 		throw std::runtime_error(
@@ -1212,6 +1212,7 @@ void Vst3Plugin::updateProcessContext(f_cnt_t frames)
 
 	Song* song = Engine::getSong();
 	m_context = {};
+	if (!song || m_sampleRate <= 0.) { return; }
 	m_context.state = ProcessContext::kTempoValid | ProcessContext::kTimeSigValid
 		| ProcessContext::kContTimeValid | ProcessContext::kProjectTimeMusicValid;
 	if (song->isPlaying()) { m_context.state |= ProcessContext::kPlaying; }

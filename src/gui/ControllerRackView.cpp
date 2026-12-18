@@ -27,6 +27,7 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QMessageBox>
@@ -115,7 +116,10 @@ void ControllerRackView::loadSettings( const QDomElement & _this )
 
 void ControllerRackView::deleteController( ControllerView * _view )
 {
-	Controller * c = _view->getController();
+	if (!_view || !m_controllerViews.contains(_view)) { return; }
+
+	QPointer<Controller> c = _view->getController();
+	if (!c) { return; }
 
 	if( c->connectionCount() > 0 )
 	{
@@ -130,6 +134,8 @@ void ControllerRackView::deleteController( ControllerView * _view )
 			return;
 		}
 	}
+
+	if (!c) { return; }
 
 	Song * song = Engine::getSong();
 	song->removeController( c );

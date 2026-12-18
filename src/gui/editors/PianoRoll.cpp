@@ -924,8 +924,12 @@ void PianoRoll::humanizeNotes()
 	};
 	reroll();
 
-	auto restore = [&originals]
+	bool invalidated = false;
+	bool applying = false;
+
+	auto restore = [&]
 	{
+		if (invalidated || !hasValidMidiClip()) { return; }
 		for (const auto& original : originals)
 		{
 			original.note->setPos(original.pos);
@@ -969,6 +973,8 @@ void PianoRoll::humanizeNotes()
 
 	auto apply = [&]
 	{
+		if (invalidated || !hasValidMidiClip()) { return; }
+		applying = true;
 		restore();
 		const double ticksPerMs = Engine::audioEngine()->outputSampleRate() / Engine::framesPerTick() / 1000.;
 		for (const auto& original : originals)
@@ -989,8 +995,22 @@ void PianoRoll::humanizeNotes()
 		m_midiClip->updateLength();
 		update();
 		getGUI()->songEditor()->update();
+		applying = false;
 	};
 	for (auto* slider : {velocity, timing, length}) { connect(slider, &QSlider::valueChanged, dialog, apply); }
+
+	// If Undo/Redo or scripting replaces or destroys the clip while the modal dialog is open,
+	// raw Note* pointers in originals become invalid — abort the dialog immediately.
+	auto invalidateDialog = [&]
+	{
+		if (!applying)
+		{
+			invalidated = true;
+			dialog->reject();
+		}
+	};
+	connect(m_midiClip, &MidiClip::destroyedMidiClip, dialog, invalidateDialog);
+	connect(m_midiClip, &Model::dataChanged, dialog, invalidateDialog);
 
 	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
 	auto* rerollButton = buttons->addButton(tr("Randomize again"), QDialogButtonBox::ActionRole);
@@ -1002,6 +1022,7 @@ void PianoRoll::humanizeNotes()
 	// Preview right away, so the first impression is the result
 	apply();
 	const bool accepted = dialog->exec() == QDialog::Accepted;
+	if (invalidated || !hasValidMidiClip()) { return; }
 
 	// Record the untouched notes in the undo history, then commit the previewed result
 	restore();
@@ -1013,7 +1034,9 @@ void PianoRoll::humanizeNotes()
 		m_midiClip->rearrangeAllNotes();
 		m_midiClip->addJournalCheckPoint();
 		apply();
+		applying = true;
 		m_midiClip->dataChanged();
+		applying = false;
 		Engine::getSong()->setModified();
 	}
 	else
@@ -1387,6 +1410,11 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 		m_stepRecorder.stop();
 	}
 
+	if (m_editMode == EditMode::Strum) { cancelStrumAction(); }
+	onMidiClipNotesReset();
+	m_action = Action::None;
+	m_recordingNotes.clear();
+
 	// set new data
 	m_midiClip = newMidiClip;
 	m_currentPosition = 0;
@@ -1436,8 +1464,9 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 	// of start-notes and so on...)
 	resizeEvent( nullptr );
 
-	// make sure to always get informed about the MIDI clip being destroyed
+	// make sure to always get informed about the MIDI clip being destroyed or reset
 	connect( m_midiClip, SIGNAL(destroyedMidiClip(lmms::MidiClip*)), this, SLOT(hideMidiClip(lmms::MidiClip*)));
+	connect( m_midiClip, &MidiClip::notesReset, this, &PianoRoll::onMidiClipNotesReset );
 
 	connect( m_midiClip->instrumentTrack(), SIGNAL( midiNoteOn( const lmms::Note& ) ), this, SLOT( startRecordNote( const lmms::Note& ) ) );
 	connect( m_midiClip->instrumentTrack(), SIGNAL( midiNoteOff( const lmms::Note& ) ), this, SLOT( finishRecordNote( const lmms::Note& ) ) );
@@ -1462,6 +1491,30 @@ void PianoRoll::hideMidiClip( MidiClip* clip )
 	if( m_midiClip == clip )
 	{
 		setCurrentMidiClip( nullptr );
+	}
+}
+
+
+void PianoRoll::onMidiClipNotesReset()
+{
+	m_currentNote = nullptr;
+	m_selectedChords.clear();
+	m_strumEnabled = false;
+	m_parameterEditDownLeft = false;
+	m_parameterEditDownRight = false;
+	m_parameterEditClickedNote = nullptr;
+	m_parameterEditNotes.clear();
+	m_parameterEditTangent.reset();
+	m_parameterGrab.reset();
+	m_parameterHoverNode.reset();
+	m_parameterHoverTangent.reset();
+	if (m_action == Action::MoveNote
+		|| m_action == Action::ResizeNote
+		|| m_action == Action::SelectNotes
+		|| m_action == Action::ChangeNoteProperty
+		|| m_action == Action::Strum)
+	{
+		m_action = Action::None;
 	}
 }
 
@@ -3593,13 +3646,21 @@ void PianoRoll::beginParameterCurveEdit(Note* source, Note::ParameterType paramT
 
 void PianoRoll::syncParameterEditCurves(Note::ParameterType paramType)
 {
-	if (!m_parameterEditClickedNote) { return; }
+	if (!hasValidMidiClip() || !m_parameterEditClickedNote) { return; }
+	const auto& clipNotes = m_midiClip->notes();
+	if (std::find(clipNotes.begin(), clipNotes.end(), m_parameterEditClickedNote) == clipNotes.end())
+	{
+		m_parameterEditClickedNote = nullptr;
+		m_parameterEditNotes.clear();
+		return;
+	}
 	const auto* source = m_parameterEditClickedNote->parameterCurve(paramType);
 	if (!source) { return; }
-	
+
 	for (Note* note : m_parameterEditNotes)
 	{
 		if (note == m_parameterEditClickedNote) { continue; }
+		if (std::find(clipNotes.begin(), clipNotes.end(), note) == clipNotes.end()) { continue; }
 		if (auto* curve = note->parameterCurve(paramType))
 		{
 			curve->copyCurveFrom(*source);
@@ -3610,9 +3671,20 @@ void PianoRoll::syncParameterEditCurves(Note::ParameterType paramType)
 
 void PianoRoll::updateParameterEditPos(QMouseEvent* me, Note::ParameterType paramType)
 {
+	if (!hasValidMidiClip()) { return; }
+	const auto& clipNotes = m_midiClip->notes();
+	const auto isLiveNote = [&](const Note* n) {
+		return n != nullptr && std::find(clipNotes.begin(), clipNotes.end(), n) != clipNotes.end();
+	};
+
 	if (m_parameterEditTangent)
 	{
 		const auto tangent = *m_parameterEditTangent;
+		if (!isLiveNote(tangent.note))
+		{
+			m_parameterEditTangent.reset();
+			return;
+		}
 		auto* curve = tangent.note->parameterCurve(paramType);
 		if (!curve) { return; }
 		auto node = curve->getTimeMap().find(tangent.tick);
@@ -3672,7 +3744,12 @@ void PianoRoll::updateParameterEditPos(QMouseEvent* me, Note::ParameterType para
 		}
 	}
 
-	if (!m_parameterEditClickedNote) { return; }
+	if (!isLiveNote(m_parameterEditClickedNote))
+	{
+		m_parameterEditClickedNote = nullptr;
+		m_parameterEditNotes.clear();
+		return;
+	}
 
 	// Calculate the key and time of the mouse cursor in the piano roll
 	int keyNum = getKey(me->y());
@@ -3760,10 +3837,13 @@ void PianoRoll::updateParameterEditPos(QMouseEvent* me, Note::ParameterType para
 
 void PianoRoll::applyParameterEditPos(Note::ParameterType paramType)
 {
-	const bool edited = m_parameterEditClickedNote && (m_parameterEditDownLeft || m_parameterEditDownRight);
+	const bool liveClicked = hasValidMidiClip() && m_parameterEditClickedNote
+		&& std::find(m_midiClip->notes().begin(), m_midiClip->notes().end(), m_parameterEditClickedNote)
+			!= m_midiClip->notes().end();
+	const bool edited = liveClicked && (m_parameterEditDownLeft || m_parameterEditDownRight);
 	// Only the source uses AutomationClip's drag state. Matching curves are
 	// synchronized snapshots of it.
-	if (m_parameterEditDownLeft && m_parameterEditClickedNote)
+	if (m_parameterEditDownLeft && liveClicked)
 	{
 		if (auto* curve = m_parameterEditClickedNote->parameterCurve(paramType))
 		{
@@ -3998,6 +4078,19 @@ void PianoRoll::updateStrumPos(QMouseEvent* me, bool initial, bool warp)
 	int strumTicksHorizontal = m_strumCurrentTime - m_strumStartTime;
 	float strumPower = fastPow10f(0.01f * (m_strumCurrentVertical - m_strumStartVertical));
 
+	if (!hasValidMidiClip()) { return; }
+	// Prune any notes invalidated by Undo/Redo or external clip mutations while in Strum mode
+	const auto& clipNotes = m_midiClip->notes();
+	for (auto& chord : m_selectedChords)
+	{
+		chord.erase(std::remove_if(chord.begin(), chord.end(),
+			[&](Note* n) { return std::find(clipNotes.begin(), clipNotes.end(), n) == clipNotes.end(); }),
+			chord.end());
+	}
+	m_selectedChords.erase(std::remove_if(m_selectedChords.begin(), m_selectedChords.end(),
+		[](const NoteVector& c) { return c.size() <= 1; }), m_selectedChords.end());
+	if (m_selectedChords.empty()) { return; }
+
 	if (initial)
 	{
 		m_midiClip->addJournalCheckPoint();
@@ -4058,6 +4151,11 @@ void PianoRoll::updateStrumPos(QMouseEvent* me, bool initial, bool warp)
 
 void PianoRoll::dragNotes(int x, int y, bool alt, bool shift, bool ctrl)
 {
+	if (!hasValidMidiClip() || !m_currentNote)
+	{
+		m_action = Action::None;
+		return;
+	}
 	// dragging one or more notes around
 
 	// convert pixels to ticks and keys
@@ -4192,6 +4290,7 @@ void PianoRoll::dragNotes(int x, int y, bool alt, bool shift, bool ctrl)
 					posteriorNote = note;
 				}
 			}
+			if (!posteriorNote) { return; }
 			int posteriorEndTick = posteriorNote->pos().getTicks() + posteriorNote->length().getTicks();
 			// end-point of the note whose handle is being dragged:
 			int stretchEndTick = m_currentNote->oldPos().getTicks() + m_currentNote->oldLength().getTicks();

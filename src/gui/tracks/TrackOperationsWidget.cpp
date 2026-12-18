@@ -34,6 +34,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QTimer>
 
@@ -79,14 +80,23 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	m_trackGrip = new TrackGrip(m_trackView->getTrack(), this);
 	layout->addWidget(m_trackGrip);
 
-	// This widget holds the gear icon and the mute and solo
+	// This widget holds the remove (X), track menu dropdown, and mute/solo
 	// buttons in a layout.
 	auto operationsWidget = new QWidget(this);
 	auto operationsLayout = new QHBoxLayout(operationsWidget);
 	operationsLayout->setContentsMargins(2, 6, 0, 6);
 	operationsLayout->setSpacing(2);
 
+	m_removeBtn = new QPushButton(operationsWidget);
+	m_removeBtn->setObjectName("btn-track-remove");
+	m_removeBtn->setFocusPolicy(Qt::NoFocus);
+	m_removeBtn->setToolTip(tr("Remove this track (Shift+click to skip confirmation)"));
+	m_removeBtn->setCursor(Qt::PointingHandCursor);
+	m_removeBtn->installEventFilter(this);
+	connect(m_removeBtn, &QPushButton::clicked, this, &TrackOperationsWidget::onRemoveButtonClicked);
+
 	m_trackOps = new QPushButton(operationsWidget);
+	m_trackOps->setObjectName("btn-track-menu");
 	m_trackOps->setFocusPolicy( Qt::NoFocus );
 	m_trackOps->setToolTip(trackSupportsEffects(m_trackView->getTrack())
 		? tr("Track actions (double-click to add effect)")
@@ -104,6 +114,7 @@ TrackOperationsWidget::TrackOperationsWidget(TrackView* parent)
 	m_soloBtn->setToolTip(tr("Solo"));
 	m_soloBtn->setObjectName("btn-solo");
 
+	operationsLayout->addWidget(m_removeBtn);
 	operationsLayout->addWidget(m_trackOps);
 	operationsLayout->addWidget(m_muteBtn);
 	operationsLayout->addWidget(m_soloBtn);
@@ -191,7 +202,8 @@ bool TrackOperationsWidget::confirmRemoval()
 	mb.setCheckBox(askAgainCheckBox);
 	mb.setDefaultButton(QMessageBox::Cancel);
 
-	return mb.exec() == QMessageBox::Ok;
+	QPointer<TrackOperationsWidget> self(this);
+	return mb.exec() == QMessageBox::Ok && !self.isNull();
 }
 
 
@@ -230,10 +242,32 @@ void TrackOperationsWidget::clearTrack()
 
 void TrackOperationsWidget::removeTrack()
 {
-	if (confirmRemoval())
+	removeTrackInternal(false);
+}
+
+
+void TrackOperationsWidget::onRemoveButtonClicked()
+{
+	const bool skipConfirm = m_shiftRemovePending
+		|| (QApplication::keyboardModifiers() & Qt::ShiftModifier);
+	m_shiftRemovePending = false;
+	removeTrackInternal(skipConfirm);
+}
+
+
+void TrackOperationsWidget::removeTrackInternal(bool skipConfirm)
+{
+	if (m_removalScheduled) { return; }
+
+	QPointer<TrackOperationsWidget> self(this);
+	if (!skipConfirm && !confirmRemoval())
 	{
-		emit trackRemovalScheduled(m_trackView);
+		return;
 	}
+	if (!self || m_removalScheduled) { return; }
+
+	m_removalScheduled = true;
+	emit trackRemovalScheduled(m_trackView);
 }
 
 void TrackOperationsWidget::selectTrackColor()
@@ -293,18 +327,42 @@ QMenu* TrackOperationsWidget::getTrackOpsMenu()
 
 bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
 {
-	if (m_toMenu && watched == m_toMenu
+	if (watched == m_removeBtn)
+	{
+		if (event->type() == QEvent::MouseButtonPress)
+		{
+			auto* me = static_cast<QMouseEvent*>(event);
+			m_shiftRemovePending = (me->button() == Qt::LeftButton)
+				&& ((me->modifiers() & Qt::ShiftModifier) != 0);
+		}
+		else if (event->type() == QEvent::MouseButtonRelease)
+		{
+			auto* me = static_cast<QMouseEvent*>(event);
+			const bool inside = m_removeBtn->rect().contains(position(me));
+			m_shiftRemovePending = inside
+				&& (me->button() == Qt::LeftButton)
+				&& (m_shiftRemovePending || ((me->modifiers() & Qt::ShiftModifier) != 0));
+		}
+		else if (event->type() == QEvent::Leave)
+		{
+			if (!(QApplication::mouseButtons() & Qt::LeftButton))
+			{
+				m_shiftRemovePending = false;
+			}
+		}
+	}
+	else if (m_toMenu && watched == m_toMenu
 		&& (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
 	{
 		auto* me = static_cast<QMouseEvent*>(event);
 		if (me->button() == Qt::LeftButton)
 		{
-			const QPoint localInGear = m_trackOps->mapFromGlobal(globalPosition(me));
-			if (m_trackOps->rect().contains(localInGear))
+			const QPoint localInMenuBtn = m_trackOps->mapFromGlobal(globalPosition(me));
+			if (m_trackOps->rect().contains(localInMenuBtn))
 			{
 				const bool isDoubleClick = event->type() == QEvent::MouseButtonDblClick
-					|| (m_lastGearClick.isValid() && m_lastGearClick.elapsed() <= QApplication::doubleClickInterval());
-				m_lastGearClick.invalidate();
+					|| (m_lastMenuClick.isValid() && m_lastMenuClick.elapsed() <= QApplication::doubleClickInterval());
+				m_lastMenuClick.invalidate();
 				m_toMenu->close();
 				if (isDoubleClick && trackSupportsEffects(m_trackView->getTrack()))
 				{
@@ -319,7 +377,7 @@ bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
 		auto* me = static_cast<QMouseEvent*>(event);
 		if (me->button() == Qt::LeftButton && trackSupportsEffects(m_trackView->getTrack()))
 		{
-			m_lastGearClick.invalidate();
+			m_lastMenuClick.invalidate();
 			if (m_toMenu && m_toMenu->isVisible()) { m_toMenu->close(); }
 			QTimer::singleShot(0, this, &TrackOperationsWidget::quickAddEffect);
 			return true;
@@ -331,7 +389,7 @@ bool TrackOperationsWidget::eventFilter(QObject* watched, QEvent* event)
 
 void TrackOperationsWidget::openTrackOpsMenu()
 {
-	m_lastGearClick.restart();
+	m_lastMenuClick.restart();
 	getTrackOpsMenu()->popup(m_trackOps->mapToGlobal(QPoint(0, m_trackOps->height())));
 }
 

@@ -69,6 +69,20 @@ TabWidget::TabWidget(const QString& caption, QWidget* parent, bool usePixmap,
 
 }
 
+TabWidget::~TabWidget()
+{
+	// Disconnect destroyed() lambdas before m_widgets is torn down; QWidget::~QWidget()
+	// deletes child tabs after ~TabWidget() has already freed m_widgets's QMapData.
+	for (const auto& desc : m_widgets)
+	{
+		if (desc.w)
+		{
+			disconnect(desc.w, &QObject::destroyed, this, nullptr);
+		}
+	}
+	m_widgets.clear();
+}
+
 void TabWidget::addTab(QWidget* w, const QString& name, const char* pixmap, int idx)
 {
 	// Append tab when position is not given
@@ -85,6 +99,14 @@ void TabWidget::addTab(QWidget* w, const QString& name, const char* pixmap, int 
 	// Register new tab
 	widgetDesc d = {w, pixmap, name, tab_width};
 	m_widgets[idx] = d;
+	connect(w, &QObject::destroyed, this, [this, idx, w]()
+	{
+		auto it = m_widgets.find(idx);
+		if (it != m_widgets.end() && it->w == w)
+		{
+			m_widgets.erase(it);
+		}
+	});
 
 	// Position tab's window
 	if (!m_resizable)

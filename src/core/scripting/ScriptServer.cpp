@@ -188,23 +188,29 @@ void ScriptServer::onNewConnection()
 		++m_clients;
 		emit clientCountChanged(m_clients);
 
-		connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
-			QByteArray buffer = socket->property("buffer").toByteArray() + socket->readAll();
+		connect(socket, &QTcpSocket::readyRead, this, [this, sock = QPointer<QTcpSocket>(socket)] {
+			if (!sock) { return; }
+			QByteArray buffer = sock->property("buffer").toByteArray() + sock->readAll();
+			// Store the remaining tail before invoking handleLine(), because synchronous
+			// ScriptApi calls can spin the event loop and trigger re-entrant readyRead or disconnect.
 			int newline;
 			while ((newline = buffer.indexOf('\n')) >= 0)
 			{
 				const QByteArray line = buffer.left(newline).trimmed();
 				buffer.remove(0, newline + 1);
-				if (!line.isEmpty()) { handleLine(socket, line); }
-				if (socket->state() != QAbstractSocket::ConnectedState) { return; }
+				sock->setProperty("buffer", buffer);
+				if (!line.isEmpty()) { handleLine(sock, line); }
+				if (!sock || sock->state() != QAbstractSocket::ConnectedState) { return; }
+				// Pick up any bytes that arrived re-entrantly during handleLine()
+				buffer = sock->property("buffer").toByteArray();
 			}
 			if (buffer.size() > MaxLineLength)
 			{
-				writeJson(socket, {{"error", QJsonObject{{"message", "request too large"}}}});
-				socket->disconnectFromHost();
+				writeJson(sock, {{"error", QJsonObject{{"message", "request too large"}}}});
+				sock->disconnectFromHost();
 				return;
 			}
-			socket->setProperty("buffer", buffer);
+			sock->setProperty("buffer", buffer);
 		});
 		connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
 			socket->deleteLater();

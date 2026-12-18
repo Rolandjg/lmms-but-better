@@ -346,6 +346,12 @@ MainWindow::~MainWindow()
 	delete getGUI()->automationEditorIfCreated();
 	delete getGUI()->pianoRollIfCreated();
 	delete getGUI()->songEditor();
+	// Stop background plugin browser loader threads BEFORE Engine::destroy() tears down
+	// LADSPA/LV2 managers and ConfigManager (child widgets are destroyed after ~MainWindow()).
+	for (auto* browser : findChildren<PluginBrowser*>())
+	{
+		browser->stopLoader();
+	}
 	// destroy engine which will do further cleanups etc.
 	Engine::destroy();
 }
@@ -1475,6 +1481,10 @@ void MainWindow::updateUndoRedoButtons()
 
 void MainWindow::undo()
 {
+	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+	{
+		return;
+	}
 	Engine::projectJournal()->undo();
 }
 
@@ -1483,6 +1493,10 @@ void MainWindow::undo()
 
 void MainWindow::redo()
 {
+	if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+	{
+		return;
+	}
 	Engine::projectJournal()->redo();
 }
 

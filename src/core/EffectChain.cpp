@@ -107,7 +107,9 @@ void EffectChain::loadSettings( const QDomElement & _this )
 				e = new DummyEffect( parentModel(), effectData );
 			}
 
+			Engine::audioEngine()->requestChangeInModel();
 			m_effects.push_back( e );
+			Engine::audioEngine()->doneChangeInModel();
 			++fx_loaded;
 		}
 		node = node.nextSibling();
@@ -160,10 +162,11 @@ void EffectChain::removeEffect( Effect * _effect )
 
 void EffectChain::moveDown( Effect * _effect )
 {
-	if (_effect != m_effects.back())
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	if (m_effects.size() < 2 || _effect == m_effects.back()) { return; }
+	auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
+	if (it != m_effects.end() && std::next(it) != m_effects.end())
 	{
-		auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
-		assert(it != m_effects.end());
 		std::swap(*std::next(it), *it);
 	}
 }
@@ -173,10 +176,11 @@ void EffectChain::moveDown( Effect * _effect )
 
 void EffectChain::moveUp( Effect * _effect )
 {
-	if (_effect != m_effects.front())
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	if (m_effects.size() < 2 || _effect == m_effects.front()) { return; }
+	auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
+	if (it != m_effects.end() && it != m_effects.begin())
 	{
-		auto it = std::find(m_effects.begin(), m_effects.end(), _effect);
-		assert(it != m_effects.end());
 		std::swap(*std::prev(it), *it);
 	}
 }

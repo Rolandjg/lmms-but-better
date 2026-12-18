@@ -47,6 +47,8 @@
 
 #include <fftw3.h>
 
+#include "fft_helpers.h"
+
 namespace lmms
 {
 
@@ -60,12 +62,6 @@ constexpr int kNumBands = 12;
 constexpr float kMinFreq = 30.0f;
 constexpr float kMaxFreq = 16000.0f;
 constexpr float kEps = 1e-9f;
-
-std::mutex& fftwPlannerMutex()
-{
-	static std::mutex mutex;
-	return mutex;
-}
 
 const QSet<QString>& supportedExtensions()
 {

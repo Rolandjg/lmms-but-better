@@ -50,7 +50,7 @@ public:
 		bool usePixmap = false,
 		bool resizable = false
 	);
-	~TabWidget() override = default;
+	~TabWidget() override;
 
 	void addTab(QWidget* w, const QString& name, const char* pixmap = nullptr, int idx = -1);
 

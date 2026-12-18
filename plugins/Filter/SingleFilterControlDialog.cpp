@@ -39,6 +39,7 @@
 #include "ComboBox.h"
 #include "DeprecationHelper.h"
 #include "Engine.h"
+#include "fft_helpers.h"
 #include "FilterDsp.h"
 #include "FontHelper.h"
 #include "Knob.h"
@@ -302,6 +303,7 @@ SingleFilterDisplay::SingleFilterDisplay(SingleFilterControls* controls, QWidget
 	m_fftOut = fftwf_alloc_complex(FftSize / 2 + 1);
 	if (m_fftIn && m_fftOut)
 	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
 		m_fftPlan = fftwf_plan_dft_r2c_1d(FftSize, m_fftIn, m_fftOut, FFTW_ESTIMATE);
 	}
 
@@ -324,7 +326,11 @@ SingleFilterDisplay::SingleFilterDisplay(SingleFilterControls* controls, QWidget
 
 SingleFilterDisplay::~SingleFilterDisplay()
 {
-	if (m_fftPlan) { fftwf_destroy_plan(m_fftPlan); }
+	if (m_fftPlan)
+	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		fftwf_destroy_plan(m_fftPlan);
+	}
 	if (m_fftIn) { fftwf_free(m_fftIn); }
 	if (m_fftOut) { fftwf_free(m_fftOut); }
 }

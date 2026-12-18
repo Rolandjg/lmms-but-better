@@ -196,6 +196,7 @@ signals:
 
 private:
 	WheelAccumulator m_wheelSteps;
+	double m_horizontalScrollRemainder = 0.0;
 } ;
 
 

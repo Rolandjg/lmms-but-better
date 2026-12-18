@@ -25,6 +25,7 @@
 #ifndef LMMS_GRANULAR_PITCH_SHIFTER_CONTROL_DIALOG_H
 #define LMMS_GRANULAR_PITCH_SHIFTER_CONTROL_DIALOG_H
 
+#include <QPointer>
 #include <QTextEdit>
 #include <QWidget>
 
@@ -98,8 +99,14 @@ class GranularPitchShifterHelpView : public QTextEdit
 public:
 	static GranularPitchShifterHelpView* getInstance()
 	{
-		static GranularPitchShifterHelpView instance;
-		return &instance;
+		// Heap-allocated and tracked via QPointer: addWindowedWidget() reparents the
+		// help view under MainWindow's MDI SubWindow, so Qt deletes it on shutdown.
+		static QPointer<GranularPitchShifterHelpView> instance;
+		if (!instance)
+		{
+			instance = new GranularPitchShifterHelpView();
+		}
+		return instance;
 	}
 
 private:

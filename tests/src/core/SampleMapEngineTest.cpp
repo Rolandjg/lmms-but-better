@@ -4,15 +4,19 @@
  */
 
 #include "SampleMapEngine.h"
+#include "DrumSynth.h"
 
 #include <QDir>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace lmms;
@@ -282,6 +286,48 @@ private slots:
 		QCOMPARE(loadedGroups.size(), std::size_t{1});
 		QCOMPARE(loadedGroups[0].name, QStringLiteral("Snares"));
 		QCOMPARE(loadedMap.value(QStringLiteral("/tmp/snare.wav")), 1);
+	}
+
+	void testConcurrentDrumSynthDecodeAndLongEnvelopeAreSafe()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString dsPath = tmp.filePath(QStringLiteral("stress.ds"));
+		{
+			QFile f(dsPath);
+			QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+			// Envelope with >8-char float tokens AND >32 points to stress GetEnv bounds
+			QByteArray env;
+			for (int i = 0; i < 40; ++i)
+			{
+				if (i > 0) { env.append(' '); }
+				env.append(QByteArray::number(i * 100.123456, 'f', 6));
+				env.append(',');
+				env.append(QByteArray::number(100 - i));
+			}
+			QByteArray content =
+				"[General]\nVersion=DrumSynth v2.0\nComment=test\nStretch=100\nLevel=0\n"
+				"[Tone]\nOn=1\nLevel=128\nF1=200\nF2=80\nDroop=20\nEnvelope=" + env + "\n";
+			f.write(content);
+		}
+
+		std::atomic<int> successCount{0};
+		std::vector<std::thread> workers;
+		for (int t = 0; t < 4; ++t)
+		{
+			workers.emplace_back([&]() {
+				for (int iter = 0; iter < 5; ++iter)
+				{
+					DrumSynth ds;
+					int16_t* wave = nullptr;
+					const int frames = ds.GetDSFileSamples(dsPath, wave, 2, 44100);
+					delete[] wave;
+					if (frames > 0) { ++successCount; }
+				}
+			});
+		}
+		for (auto& w : workers) { w.join(); }
+		QCOMPARE(successCount.load(), 20);
 	}
 };
 

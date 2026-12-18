@@ -49,18 +49,7 @@ const int PNT = 2;
 const int dENV = 3;
 const int NEXTT = 4;
 
-// Bah, I'll move these into the class once I separate DrumsynthFile from DrumSynth
-// llama
-float envpts[8][3][32];	 // envelope/time-level/point
-float envData[8][6];	 // envelope running status
-int chkOn[8], sliLev[8]; // section on/off and level
-float timestretch;		 // overall time scaling
-short DD[1200], clippoint;
-float DF[1200];
-float phi[1200];
-
-long wavewords, wavemode = 0;
-float mem_t = 1.0f, mem_o = 1.0f, mem_n = 1.0f, mem_b = 1.0f, mem_tune = 1.0f, mem_time = 1.0f;
+constexpr int MaxEnvPoints = 32;
 
 int DrumSynth::LongestEnv()
 {
@@ -74,7 +63,7 @@ int DrumSynth::LongestEnv()
 			eon = eon - 1;
 		}
 		long p = 0;
-		while (envpts[e][0][p + 1] >= 0.f)
+		while (p + 1 < MaxEnvPoints && envpts[e][0][p + 1] >= 0.f)
 		{
 			p++;
 		}
@@ -107,53 +96,56 @@ float DrumSynth::LoudestEnv()
 
 void DrumSynth::UpdateEnv(int e, long t)
 {
+	const long pnt = std::clamp<long>(static_cast<long>(envData[e][PNT]), 0, MaxEnvPoints - 2);
 	// 0.2's added
-	envData[e][NEXTT] = envpts[e][0][static_cast<long>(envData[e][PNT] + 1.f)] * timestretch; // get next point
+	envData[e][NEXTT] = envpts[e][0][pnt + 1] * timestretch; // get next point
 	if (envData[e][NEXTT] < 0)
 	{
 		envData[e][NEXTT] = 442000 * timestretch; // if end point, hold
 	}
-	envData[e][ENV] = envpts[e][1][static_cast<long>(envData[e][PNT] + 0.f)] * 0.01f;		  // this level
-	float endEnv = envpts[e][1][static_cast<long>(envData[e][PNT] + 1.f)] * 0.01f;			  // next level
+	envData[e][ENV] = envpts[e][1][pnt] * 0.01f;			  // this level
+	float endEnv = envpts[e][1][pnt + 1] * 0.01f;			  // next level
 	float dT = envData[e][NEXTT] - static_cast<float>(t);
 	if (dT < 1.0)
 	{
 		dT = 1.0;
 	}
 	envData[e][dENV] = (endEnv - envData[e][ENV]) / dT;
-	envData[e][PNT] = envData[e][PNT] + 1.0f;
+	envData[e][PNT] = static_cast<float>(pnt + 1);
 }
 
 void DrumSynth::GetEnv(int env, const char* sec, const char* key, QString ini)
 {
-	char en[256], s[8];
+	char en[256], s[32];
 	int i = 0, o = 0, ep = 0;
 	GetPrivateProfileString(sec, key, "0,0 100,0", en, sizeof(en), ini);
 
 	// be safe!
-	en[255] = 0;
+	en[sizeof(en) - 1] = 0;
 	s[0] = 0;
 
-	while (en[i] != 0)
+	while (en[i] != 0 && ep < MaxEnvPoints - 1)
 	{
 		if (en[i] == ',')
 		{
-			if (sscanf(s, "%f", &envpts[env][0][ep]) == 0)
+			if (sscanf(s, "%f", &envpts[env][0][ep]) != 1)
 			{
 				envpts[env][0][ep] = 0.f;
 			}
 			o = 0;
+			s[0] = 0;
 		}
 		else if (en[i] == ' ')
 		{
-			if (sscanf(s, "%f", &envpts[env][1][ep]) == 0)
+			if (sscanf(s, "%f", &envpts[env][1][ep]) != 1)
 			{
 				envpts[env][1][ep] = 0.f;
 			}
 			o = 0;
+			s[0] = 0;
 			ep++;
 		}
-		else
+		else if (o + 1 < static_cast<int>(sizeof(s)))
 		{
 			s[o] = en[i];
 			o++;
@@ -161,7 +153,11 @@ void DrumSynth::GetEnv(int env, const char* sec, const char* key, QString ini)
 		}
 		i++;
 	}
-	if (sscanf(s, "%f", &envpts[env][1][ep]) == 0)
+	if (ep >= MaxEnvPoints - 1)
+	{
+		ep = MaxEnvPoints - 2;
+	}
+	if (sscanf(s, "%f", &envpts[env][1][ep]) != 1)
 	{
 		envpts[env][1][ep] = 0.f;
 	}
@@ -190,7 +186,8 @@ std::size_t DrumSynth::GetPrivateProfileString(const char* sec,
 	const char* key, const char* def, char* buffer, std::size_t size,
 	QString file)
 {
-	const auto maxlen = std::max(std::size_t{1}, size) - 1; // TODO C++26: Use std::sub_sat(size, 1)
+	if (!buffer || size == 0) { return 0; }
+	const auto maxlen = size - 1;
 	stringstream is;
 	bool inSection = false;
 	std::array<char, 200> line = {};
@@ -198,9 +195,11 @@ std::size_t DrumSynth::GetPrivateProfileString(const char* sec,
 	// Use QFile to handle unicode file name on Windows
 	// Previously we used ifstream directly
 	QFile f(file);
-	f.open(QIODevice::ReadOnly);
-	QByteArray dat = f.readAll().constData();
-	is.str(string(dat.constData(), dat.size()));
+	if (f.open(QIODevice::ReadOnly))
+	{
+		const QByteArray dat = f.readAll();
+		is.str(string(dat.constData(), static_cast<std::size_t>(dat.size())));
+	}
 
 	// If buffer[0] isn't overwritten after reading file, default value
 	// `def` will be used.
@@ -222,18 +221,26 @@ std::size_t DrumSynth::GetPrivateProfileString(const char* sec,
 			is.getline(line.data(), line.size());
 			if (line[0] == '[') { break; }
 
-			char* k = std::strtok(line.data(), " \t=");
-			char* b = std::strtok(nullptr, "\n\r\0");
-			if (k && !strcasecmp(k, key))
+			// Thread-safe key=value parsing (never use std::strtok which shares static state)
+			char* p = line.data();
+			while (*p == ' ' || *p == '\t' || *p == '=') { ++p; }
+			char* k = p;
+			while (*p && *p != ' ' && *p != '\t' && *p != '=') { ++p; }
+			char* b = nullptr;
+			if (*p)
+			{
+				*p++ = '\0';
+				while (*p == ' ' || *p == '\t' || *p == '=') { ++p; }
+				char* endPtr = p;
+				while (*endPtr && *endPtr != '\n' && *endPtr != '\r') { ++endPtr; }
+				while (endPtr > p && (endPtr[-1] == ' ' || endPtr[-1] == '\t')) { --endPtr; }
+				*endPtr = '\0';
+				if (*p) { b = p; }
+			}
+			if (*k && !strcasecmp(k, key))
 			{
 				if (b)
 				{
-					// Trim trailing whitespace
-					// Start at the last character, not the terminator: writing at end + 1
-					// would overflow `line` when the line fills the whole buffer
-					std::size_t end = std::strlen(b);
-					while (end > 0 && (b[end - 1] == ' ' || b[end - 1] == '\t')) { --end; }
-					b[end] = '\0';
 					std::strncpy(buffer, b, maxlen);
 				}
 				break;
@@ -242,7 +249,8 @@ std::size_t DrumSynth::GetPrivateProfileString(const char* sec,
 	}
 
 	// Use default value `def` if value is missing
-	if (!buffer[0]) { std::strncpy(buffer, def, maxlen); }
+	if (!buffer[0] && def) { std::strncpy(buffer, def, maxlen); }
+	buffer[maxlen] = '\0';
 	// Since nothing ever copies past `maxlen`, buffer must be null-terminated
 	const auto len = std::strlen(buffer);
 	return len;

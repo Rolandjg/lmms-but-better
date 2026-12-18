@@ -51,6 +51,7 @@ public:
 	~TrackOperationsWidget() override = default;
 
 	TrackGrip* getTrackGrip() const { return m_trackGrip; }
+	QPushButton* getRemoveTrackButton() const { return m_removeBtn; }
 	QPushButton* getTrackOpsButton() const { return m_trackOps; }
 	QMenu* getTrackOpsMenu();
 
@@ -70,6 +71,7 @@ protected:
 private slots:
 	void cloneTrack();  //!< Clone this track
 	void removeTrack(); //!< Remove this track from the track list
+	void onRemoveButtonClicked(); //!< Handle X button click (Shift+click skips confirmation)
 
 	//! @brief Update the trackOperationsWidget context menu
 	//!
@@ -92,12 +94,17 @@ private slots:
 	void quickAddEffect();
 
 private:
+	void removeTrackInternal(bool skipConfirm);
+
 	TrackView * m_trackView;
 
 	TrackGrip* m_trackGrip;
+	QPushButton* m_removeBtn;
 	QPushButton * m_trackOps;
 	QMenu* m_toMenu = nullptr;
-	QElapsedTimer m_lastGearClick;
+	QElapsedTimer m_lastMenuClick;
+	bool m_shiftRemovePending = false;
+	bool m_removalScheduled = false;
 	AutomatableButton* m_muteBtn;
 	AutomatableButton* m_soloBtn;
 

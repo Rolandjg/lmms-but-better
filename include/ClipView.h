@@ -287,6 +287,9 @@ protected slots:
 	//! has changed the track view's length.
 	void updatePosition();
 
+	//! @brief Detach from the destroyed clip and close the view safely.
+	virtual void onClipDestroyed();
+
 private:
 	enum class Action
 	{

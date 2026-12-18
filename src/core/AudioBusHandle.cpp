@@ -130,21 +130,24 @@ void AudioBusHandle::doProcessing()
 	m_buffer.silenceAllChannels();
 
 	//qDebug( "Playhandles: %d", m_playHandles.size() );
-	for (PlayHandle* ph : m_playHandles) // now we mix all playhandle buffers into our internal buffer
 	{
-		if (ph->buffer())
+		QMutexLocker lockGuard(&m_playHandleLock);
+		for (PlayHandle* ph : m_playHandles) // now we mix all playhandle buffers into our internal buffer
 		{
-			if (ph->usesBuffer()
-				&& (ph->type() == PlayHandle::Type::NotePlayHandle
-					|| !MixHelpers::isSilent(ph->buffer(), fpp)))
+			if (ph->buffer())
 			{
-				m_bufferUsage = true;
+				if (ph->usesBuffer()
+					&& (ph->type() == PlayHandle::Type::NotePlayHandle
+						|| !MixHelpers::isSilent(ph->buffer(), fpp)))
+				{
+					m_bufferUsage = true;
 
-				// Writing to temporary interleaved buffer until PlayHandle and MixHelpers switch to planar
-				MixHelpers::add(m_buffer.interleavedBuffer().asSampleFrames().data(), ph->buffer(), fpp);
+					// Writing to temporary interleaved buffer until PlayHandle and MixHelpers switch to planar
+					MixHelpers::add(m_buffer.interleavedBuffer().asSampleFrames().data(), ph->buffer(), fpp);
+				}
+				ph->releaseBuffer(); 	// gets rid of playhandle's buffer and sets
+										// pointer to null, so if it doesn't get re-acquired we know to skip it next time
 			}
-			ph->releaseBuffer(); 	// gets rid of playhandle's buffer and sets
-									// pointer to null, so if it doesn't get re-acquired we know to skip it next time
 		}
 	}
 

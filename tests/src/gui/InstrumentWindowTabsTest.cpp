@@ -240,6 +240,18 @@ private slots:
 		QCOMPARE(steps(Dir::UpAndDown, 2, 2), (QList<int>{0, 0, 0, 0, 0, 0}));
 	}
 
+	void tabWidgetDestructionDoesNotUseAfterFree()
+	{
+		// Regression: TabWidget::~TabWidget() must disconnect child destroyed() lambdas
+		// before m_widgets is torn down and QWidget::~QWidget() deletes child tabs.
+		auto* tabs = new gui::TabWidget("Test", nullptr);
+		auto* child1 = new QWidget(tabs);
+		auto* child2 = new QWidget(tabs);
+		tabs->addTab(child1, "One", nullptr, 0);
+		tabs->addTab(child2, "Two", nullptr, 1);
+		delete tabs;
+	}
+
 	void cleanupTestCase()
 	{
 		m_window->hide();

@@ -25,6 +25,8 @@
 #ifndef LMMS_ENGINE_H
 #define LMMS_ENGINE_H
 
+#include <atomic>
+
 #include <QString>
 #include <QObject>
 
@@ -133,9 +135,9 @@ private:
 	static ProjectJournal * s_projectJournal;
 
 #ifdef LMMS_HAVE_LV2
-	static class Lv2Manager* s_lv2Manager;
+	static std::atomic<class Lv2Manager*> s_lv2Manager;
 #endif
-	static Ladspa2LMMS* s_ladspaManager;
+	static std::atomic<Ladspa2LMMS*> s_ladspaManager;
 	static void* s_dndPluginKey;
 
 	// even though most methods are static, an instance is needed for Qt slots/signals

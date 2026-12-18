@@ -45,13 +45,16 @@ set(LMMS_TESTS
 	src/gui/AutomationClipViewTest.cpp
 	src/gui/InlineAutomationTest.cpp
 	src/gui/SongEditorShortcutsTest.cpp
+	src/gui/SampleClipZoomSlipTest.cpp
 	src/gui/SampleMapWindowTest.cpp
 	src/gui/AudioRecorderWindowTest.cpp
 	src/gui/TrackQuickActionsTest.cpp
+	src/gui/TrackDragDropTest.cpp
 	src/gui/PluginBrowserTest.cpp
 	src/gui/EmbedIconTest.cpp
 	src/gui/SingleFilterViewTest.cpp
 	src/gui/GranularPitchShifterViewTest.cpp
+	src/gui/RapidUndoRedoTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -129,12 +132,16 @@ set_tests_properties(MidiCaptureTest PROPERTIES
 set_target_properties(ScriptApiTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(ScriptApiTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
-	TIMEOUT 60)
+	TIMEOUT 60
+	# Both start a script server that writes the same global connection file
+	RESOURCE_LOCK lmms_script_server)
 
 set_target_properties(ScriptConsoleTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(ScriptConsoleTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
-	TIMEOUT 90)
+	TIMEOUT 90
+	# Both start a script server that writes the same global connection file
+	RESOURCE_LOCK lmms_script_server)
 
 if(TARGET vst3base)
 	# third-party SDK sources, built without warnings as in plugins/Vst3Base
@@ -228,12 +235,21 @@ set_tests_properties(AutomationClipViewTest PROPERTIES
 	TIMEOUT 60)
 
 set_target_properties(InlineAutomationTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(InlineAutomationTest midiimport patman)
+if(TARGET sf2player)
+	add_dependencies(InlineAutomationTest sf2player)
+endif()
 set_tests_properties(InlineAutomationTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
 set_target_properties(SongEditorShortcutsTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(SongEditorShortcutsTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
+set_target_properties(SampleClipZoomSlipTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(SampleClipZoomSlipTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
@@ -255,6 +271,11 @@ set_tests_properties(GranularPitchShifterViewTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
+set_target_properties(RapidUndoRedoTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(RapidUndoRedoTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 90)
+
 set_target_properties(SampleMapWindowTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(SampleMapWindowTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
@@ -267,6 +288,11 @@ set_tests_properties(AudioRecorderWindowTest PROPERTIES
 
 set_target_properties(TrackQuickActionsTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(TrackQuickActionsTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
+set_target_properties(TrackDragDropTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(TrackDragDropTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 

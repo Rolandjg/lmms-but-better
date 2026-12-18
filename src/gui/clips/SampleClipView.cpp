@@ -34,8 +34,10 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPaintEvent>
 #include <QProgressDialog>
 #include <QRegularExpression>
+#include <QWheelEvent>
 
 #include "ConfigManager.h"
 #include "FileDialog.h"
@@ -104,8 +106,21 @@ SampleClipView::~SampleClipView()
 	delete m_stretchHint;
 }
 
+void SampleClipView::onClipDestroyed()
+{
+	m_clip = nullptr;
+	m_dragHandle = Handle::None;
+	m_hoverHandle = Handle::None;
+	m_stretchEdge = StretchEdge::None;
+	m_sampleDragPending = false;
+	delete m_stretchHint;
+	m_stretchHint = nullptr;
+	ClipView::onClipDestroyed();
+}
+
 void SampleClipView::updateSample()
 {
+	if (!m_clip) { return; }
 	update();
 
 	m_sampleThumbnail = SampleThumbnail{m_clip->m_sample};
@@ -114,7 +129,9 @@ void SampleClipView::updateSample()
 	// sample-clip contains
 	setToolTip(
 		!m_clip->m_sample.sampleFile().isEmpty()
-			? PathUtil::toAbsolute(m_clip->m_sample.sampleFile())
+			? QString("%1\n%2")
+				.arg(PathUtil::toAbsolute(m_clip->m_sample.sampleFile()),
+					tr("Hold <%1> + scroll to slip sample offset").arg(UI_ALT_KEY))
 			: tr("Double-click to open sample")
 	);
 }
@@ -138,6 +155,14 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 	);
 	auto resample = cm->addAction(tr("Resample BPM…"), this, &SampleClipView::resampleBpm);
 	resample->setEnabled(m_clip->m_sample.sampleSize() > 0);
+	auto resetOffset = cm->addAction(tr("Reset sample offset"), this, [this] {
+		m_clip->addJournalCheckPoint();
+		m_clip->setStartTimeOffset(0);
+		m_clip->playbackPositionChanged();
+		Engine::getSong()->setModified();
+		update();
+	});
+	resetOffset->setEnabled(m_clip->startTimeOffset() != 0);
 
 	cm->addSeparator();
 	cm->addAction(tr("Fades and gain…"), this, &SampleClipView::editFadesAndGain);
@@ -331,6 +356,68 @@ float SampleClipView::pixelsPerTick() const
 }
 
 
+tick_t SampleClipView::slipStepTicks() const
+{
+	float snapSize = 0.25f;
+	if (auto* gui = getGUI(); gui && gui->songEditor() && gui->songEditor()->m_editor)
+	{
+		snapSize = gui->songEditor()->m_editor->getSnapSize();
+	}
+
+	const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
+	tick_t step = std::max<tick_t>(1, static_cast<tick_t>(std::lround(snapSize * ticksPerBar)));
+	const tick_t clipLen = std::max<tick_t>(1, m_clip->length().getTicks());
+
+	// Keep each wheel notch at most one clip-length so short chops step cleanly
+	while (step > clipLen && step > 1)
+	{
+		step = std::max<tick_t>(1, step / 2);
+	}
+
+	// At deep zoom, subdivide cleanly so a single wheel notch doesn't jump screens away
+	constexpr double MaxPixelsPerSlipStep = 128.0;
+	const double ppb = pixelsPerBar();
+	while (step > 1 && (static_cast<double>(step) * ppb / ticksPerBar) > MaxPixelsPerSlipStep)
+	{
+		step = std::max<tick_t>(1, step / 2);
+	}
+
+	return step;
+}
+
+
+void SampleClipView::showSlipOffsetBubble(bool canSlip)
+{
+	auto bubble = textFloat();
+	bubble->setTitle(tr("Sample offset"));
+	if (!canSlip)
+	{
+		bubble->setText(tr("Trim or cut clip to slip"));
+	}
+	else
+	{
+		const tick_t offsetTicks = -m_clip->startTimeOffset().getTicks();
+		const int tpb = std::max(1, TimePos::ticksPerBar());
+		const tick_t absTicks = std::abs(offsetTicks);
+		const int bars = absTicks / tpb;
+		const int remTicks = absTicks % tpb;
+		const double ms = offsetTicks * Engine::framesPerTick() * 1000.0
+			/ std::max<sample_rate_t>(1, Engine::audioEngine()->outputSampleRate());
+		const QString sign = offsetTicks < 0 ? QStringLiteral("-") : QString();
+		bubble->setText(tr("%1%2:%3 (%4 ms)")
+			.arg(sign)
+			.arg(bars)
+			.arg(remTicks, 3, 10, QChar('0'))
+			.arg(ms, 0, 'f', 0));
+	}
+
+	const int anchorX = std::clamp(mapFromGlobal(QCursor::pos()).x() + 14, 4, std::max(4, width() - 4));
+	bubble->moveGlobal(this, QPoint(anchorX, height() + 2));
+	bubble->show();
+	bubble->setVisibilityTimeOut(1200);
+}
+
+
 
 
 QPointF SampleClipView::handlePos(Handle handle) const
@@ -431,7 +518,7 @@ void SampleClipView::updateStretchBubble()
 
 void SampleClipView::startSampleDrag()
 {
-	const QPixmap thumbnail = grab().scaled(
+	const QPixmap thumbnail = grab(QRect(0, 0, std::min(width(), 512), height())).scaled(
 		128, 128,
 		Qt::KeepAspectRatio,
 		Qt::SmoothTransformation);
@@ -454,6 +541,7 @@ void SampleClipView::startSampleDrag()
 
 void SampleClipView::mousePressEvent( QMouseEvent * _me )
 {
+	if (!m_clip) { return; }
 	if (_me->button() == Qt::LeftButton
 		&& (_me->modifiers() & Qt::ShiftModifier)
 		&& !(_me->modifiers() & Qt::ControlModifier)
@@ -538,6 +626,7 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 
 void SampleClipView::mouseMoveEvent(QMouseEvent* me)
 {
+	if (!m_clip) { return; }
 	if (m_sampleDragPending)
 	{
 		if ((me->pos() - m_sampleDragStartPos).manhattanLength() >= QApplication::startDragDistance())
@@ -683,6 +772,15 @@ void SampleClipView::leaveEvent(QEvent* e)
 
 void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 {
+	if (!m_clip)
+	{
+		m_sampleDragPending = false;
+		m_stretchEdge = StretchEdge::None;
+		m_dragHandle = Handle::None;
+		delete m_stretchHint;
+		m_stretchHint = nullptr;
+		return;
+	}
 	if (m_sampleDragPending)
 	{
 		m_sampleDragPending = false;
@@ -750,6 +848,7 @@ void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 
 void SampleClipView::mouseDoubleClickEvent( QMouseEvent * me )
 {
+	if (!m_clip) { return; }
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
 
 	// Double-clicking a handle resets it
@@ -789,11 +888,71 @@ void SampleClipView::mouseDoubleClickEvent( QMouseEvent * me )
 
 
 
+void SampleClipView::wheelEvent(QWheelEvent* we)
+{
+	if (!m_clip) { we->ignore(); return; }
+	if (we->modifiers() != Qt::AltModifier
+		|| fixedClips()
+		|| m_clip->isLiveRecording()
+		|| m_clip->m_sample.sampleSize() == 0
+		|| m_clip->length() <= 0)
+	{
+		we->ignore();
+		return;
+	}
+
+	if (auto* gui = getGUI(); gui && gui->songEditor() && gui->songEditor()->m_editor
+		&& SongEditor::abletonStyleAutomationEnabled()
+		&& gui->songEditor()->m_editor->isAutomationMode()
+		&& m_clip->getTrack() && m_clip->getTrack()->supportsInlineAutomation())
+	{
+		we->ignore();
+		return;
+	}
+
+	we->accept();
+
+	const int dx = we->angleDelta().x();
+	const int dy = we->angleDelta().y();
+	const int rawDelta = (std::abs(dy) >= std::abs(dx)) ? dy : dx;
+	const int steps = m_slipWheelSteps.steps(we, rawDelta);
+	if (steps == 0) { return; }
+
+	const auto [minOff, maxOff] = m_clip->slipOffsetBounds();
+	if (minOff == maxOff)
+	{
+		showSlipOffsetBubble(false);
+		return;
+	}
+
+	if (!m_slipJournalTimer.isValid() || m_slipJournalTimer.elapsed() > 600)
+	{
+		m_clip->addJournalCheckPoint();
+	}
+	m_slipJournalTimer.restart();
+
+	// Scroll up advances later into the underlying audio (more negative startTimeOffset)
+	const tick_t deltaTicks = -static_cast<tick_t>(steps) * slipStepTicks();
+	if (m_clip->slipStartTimeOffset(deltaTicks))
+	{
+		update();
+	}
+	showSlipOffsetBubble(true);
+}
+
+
+
+
 void SampleClipView::paintEvent( QPaintEvent * pe )
 {
+	if (!m_clip) { return; }
 	QPainter painter( this );
 
-	if( !needsUpdate() )
+	const bool covered = !m_paintPixmap.isNull()
+		&& m_paintPixmap.height() == rect().height()
+		&& pe->rect().left() >= m_paintPixmapXPosition
+		&& pe->rect().right() < m_paintPixmapXPosition + m_paintPixmap.width();
+	if (!needsUpdate() && covered)
 	{
 		painter.drawPixmap(m_paintPixmapXPosition, 0, m_paintPixmap);
 		return;
@@ -801,19 +960,40 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 
 	setNeedsUpdate( false );
 
-	const auto trackViewWidth = getTrackView()->rect().width();
+	const int trackViewWidth = std::max(1, getTrackView()->rect().width());
+	const int clipWidth = std::max(1, width());
+	const int paintLeft = std::clamp(pe->rect().left(), 0, clipWidth - 1);
+	const int paintRight = std::clamp(pe->rect().right() + 1, paintLeft + 1, clipWidth);
+	const int requiredWidth = paintRight - paintLeft;
+	const int pixmapWidth = std::min(clipWidth, std::max(trackViewWidth * 2, requiredWidth));
+	constexpr int MaxCachedPixmapWidth = 8192;
+	const bool useCache = pixmapWidth <= MaxCachedPixmapWidth;
+
+	const int idealX = paintLeft - (pixmapWidth - requiredWidth) / 2;
+	m_paintPixmapXPosition = useCache
+		? std::clamp(idealX, 0, std::max(0, clipWidth - pixmapWidth))
+		: 0;
 
 	// Use the clip's height to avoid artifacts when rendering while something else is overlaying the clip.
-	const auto viewPortRect = QRect(0, 0, trackViewWidth * 2, rect().height());
+	const QRect viewPortRect = useCache
+		? QRect(0, 0, pixmapWidth, rect().height())
+		: pe->rect().intersected(rect());
 
-	m_paintPixmapXPosition = std::max(0, pe->rect().x() - trackViewWidth);
-
-	if (m_paintPixmap.isNull() || m_paintPixmap.size() != viewPortRect.size())
+	QPainter cachePainter;
+	if (useCache)
 	{
-		m_paintPixmap = QPixmap(viewPortRect.size());
+		if (m_paintPixmap.isNull() || m_paintPixmap.size() != viewPortRect.size())
+		{
+			m_paintPixmap = QPixmap(viewPortRect.size());
+		}
+		cachePainter.begin(&m_paintPixmap);
+	}
+	else if (!m_paintPixmap.isNull())
+	{
+		m_paintPixmap = QPixmap();
 	}
 
-	QPainter p( &m_paintPixmap );
+	QPainter& p = useCache ? cachePainter : painter;
 
 	bool muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
 	bool selected = isSelected();
@@ -828,18 +1008,25 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	lingrad.setColorAt( 0, c );
 
 	const QRect body(-m_paintPixmapXPosition, 0, width(), height());
-	beginClipPaint(p, m_paintPixmap, body);
-
-	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
-	p.fillRect( rect(), QColor( 0, 0, 0 ) );
-
-	if( gradient() )
+	if (useCache)
 	{
-		p.fillRect( rect(), lingrad );
+		beginClipPaint(p, m_paintPixmap, body);
 	}
 	else
 	{
-		p.fillRect( rect(), c );
+		p.setClipRect(viewPortRect);
+	}
+
+	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
+	p.fillRect(viewPortRect, QColor( 0, 0, 0 ));
+
+	if( gradient() )
+	{
+		p.fillRect(viewPortRect, lingrad);
+	}
+	else
+	{
+		p.fillRect(viewPortRect, c);
 	}
 
 	auto clipColor = m_clip->color().value_or(m_clip->getTrack()->color().value_or(painter.pen().brush().color()));
@@ -858,34 +1045,37 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	}
 
 	const int spacing = BORDER_WIDTH + 1;
-	const float ppb = fixedClips() ?
+	const double ppb = fixedClips() ?
 			( parentWidget()->width() - 2 * BORDER_WIDTH )
-					/ (float) m_clip->length().getBar() :
-								pixelsPerBar();
+					/ static_cast<double>(std::max<bar_t>(1, m_clip->length().getBar())) :
+								static_cast<double>(pixelsPerBar());
 
-	float nom = Engine::getSong()->getTimeSigModel().getNumerator();
-	float den = Engine::getSong()->getTimeSigModel().getDenominator();
-	float ticksPerBar = DefaultTicksPerBar * nom / den;
-	float offsetStart = m_clip->startTimeOffset() / ticksPerBar * pixelsPerBar();
-	float sampleLength = m_clip->sampleLength() * ppb / ticksPerBar;
+	const double nom = Engine::getSong()->getTimeSigModel().getNumerator();
+	const double den = Engine::getSong()->getTimeSigModel().getDenominator();
+	const double ticksPerBar = DefaultTicksPerBar * nom / den;
+	const auto& sample = m_clip->m_sample;
+	double offsetStart = m_clip->startTimeOffset().getTicks() / ticksPerBar * ppb;
+	const double sampleTicks = sample.sampleSize() > 0
+		? static_cast<double>(sample.sampleSize()) / Engine::framesPerTick(sample.sampleRate())
+		: 0.0;
+	double sampleLength = sampleTicks * ppb / ticksPerBar;
 	if (m_stretchEdge != StretchEdge::None && m_stretchStartLength > 0)
 	{
-		const float scale = static_cast<float>(m_stretchTargetLength) / m_stretchStartLength;
+		const double scale = static_cast<double>(m_stretchTargetLength) / m_stretchStartLength;
 		offsetStart *= scale;
 		sampleLength *= scale;
 	}
 
-	const auto& sample = m_clip->m_sample;
-
-	const auto sampleRextX = static_cast<int>(offsetStart) - m_paintPixmapXPosition;
+	const auto sampleRectX = static_cast<int>(std::llround(offsetStart)) - static_cast<int>(m_paintPixmapXPosition);
+	const auto sampleRectW = std::max(1, static_cast<int>(std::llround(sampleLength)));
 
 	if (liveRec)
 	{
 		// Draw incremental live-recording waveform directly from peak buckets
 		const auto& peaks = m_clip->livePeaks();
 		const int pixX = static_cast<int>(m_paintPixmapXPosition);
-		const int drawLeft = std::max(0, -pixX + BORDER_WIDTH);
-		const int drawRight = std::min(viewPortRect.width() - 1, width() - pixX - BORDER_WIDTH);
+		const int drawLeft = std::max(viewPortRect.left(), -pixX + BORDER_WIDTH);
+		const int drawRight = std::min(viewPortRect.right(), width() - pixX - BORDER_WIDTH);
 		const int midY = height() / 2;
 		const float halfH = std::max(2.0f, (height() - 2 * spacing) * 0.46f);
 
@@ -922,7 +1112,7 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	else if (sample.sampleSize() > 0)
 	{
 		const auto param = SampleThumbnail::VisualizeParameters{
-			.sampleRect = QRect(sampleRextX, spacing, sampleLength, height() - spacing),
+			.sampleRect = QRect(sampleRectX, spacing, sampleRectW, height() - spacing),
 			.viewportRect = viewPortRect,
 			.amplification = sample.amplification(),
 			.reversed = sample.reversed()
@@ -933,7 +1123,7 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 
 	if (!liveRec)
 	{
-		paintFades(p, -m_paintPixmapXPosition);
+		paintFades(p, -m_paintPixmapXPosition, viewPortRect);
 	}
 
 	QString name = liveRec
@@ -980,8 +1170,9 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 
 	if ( m_marker )
 	{
+		const int mx = m_markerPos - static_cast<int>(m_paintPixmapXPosition);
 		p.setPen(markerColor());
-		p.drawLine(m_markerPos, rect().bottom(), m_markerPos, rect().top());
+		p.drawLine(mx, rect().bottom(), mx, rect().top());
 	}
 	// recording sample tracks is not possible at the moment
 
@@ -998,15 +1189,17 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 		p.drawEllipse( 4, 5, 4, 4 );
 	}*/
 
-	p.end();
-
-	painter.drawPixmap(m_paintPixmapXPosition, 0, m_paintPixmap);
+	if (useCache)
+	{
+		cachePainter.end();
+		painter.drawPixmap(m_paintPixmapXPosition, 0, m_paintPixmap);
+	}
 }
 
 
 
 
-void SampleClipView::paintFades(QPainter& p, int xOffset)
+void SampleClipView::paintFades(QPainter& p, int xOffset, const QRect& visibleRect)
 {
 	if (fixedClips()) { return; }
 
@@ -1022,20 +1215,24 @@ void SampleClipView::paintFades(QPainter& p, int xOffset)
 	p.setRenderHint(QPainter::Antialiasing);
 
 	// Shade the part of the clip the fades silence and outline the fade curves
+	const float visLeft = std::max(0.f, static_cast<float>(visibleRect.left() - xOffset) - 2.f);
+	const float visRight = std::min(w, static_cast<float>(visibleRect.right() - xOffset) + 3.f);
 	const auto shade = [&](float from, float to) {
-		if (to - from < 1.f) { return; }
+		const float drawFrom = std::max(from, visLeft);
+		const float drawTo = std::min(to, visRight);
+		if (drawTo - drawFrom < 1.f) { return; }
 		QPainterPath curve;
 		QPainterPath shadow;
-		shadow.moveTo(from, top);
-		for (float x = from; x <= to + 0.5f; x += 1.f)
+		shadow.moveTo(drawFrom, top);
+		for (float x = drawFrom; x <= drawTo + 0.5f; x += 1.f)
 		{
-			const float clampedX = std::min(x, to);
+			const float clampedX = std::min(x, drawTo);
 			const float y = bottom - SampleClip::fadeGain(clampedX, w, fadeIn, fadeOut) * (bottom - top);
-			if (x == from) { curve.moveTo(clampedX, y); }
+			if (x == drawFrom) { curve.moveTo(clampedX, y); }
 			else { curve.lineTo(clampedX, y); }
 			shadow.lineTo(clampedX, y);
 		}
-		shadow.lineTo(to, top);
+		shadow.lineTo(drawTo, top);
 		shadow.closeSubpath();
 		p.fillPath(shadow, QColor(0, 0, 0, 150));
 		p.strokePath(curve, QPen(QColor(255, 255, 255, 190), 1.3));

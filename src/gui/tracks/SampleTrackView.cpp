@@ -290,6 +290,8 @@ void SampleTrackView::assignMixerLine(int channelIndex)
 
 void SampleTrackView::corruptStateUpdate()
 {
+	// The track may already be gone while this view waits to be deleted (e.g. after undo/redo)
+	if (!model()) { return; }
 	if (model()->audioBusHandle()->isCorrupted())
 	{
 		m_activityIndicator->setState(FadeButton::State::Corrupted);

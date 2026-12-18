@@ -138,7 +138,23 @@ TimeLineWidget::TimeLineWidget(const int xoff, const int yoff, const float ppb, 
 	connect( Engine::getSong(), SIGNAL(timeSignatureChanged(int,int)),
 					this, SLOT(update()));
 	connect(m_timeline, &Timeline::positionChanged, this, qOverload<>(&QWidget::update));
-	connect(m_timeline, &Timeline::markersChanged, this, qOverload<>(&QWidget::update));
+	connect(m_timeline, &Timeline::markersChanged, this, [this]()
+	{
+		const int count = static_cast<int>(m_timeline->markers().size());
+		if (m_dragMarker >= count)
+		{
+			m_dragMarker = -1;
+			if (m_action == Action::MoveMarker)
+			{
+				m_action = Action::NoAction;
+			}
+		}
+		if (m_hoverMarker >= count)
+		{
+			m_hoverMarker = -1;
+		}
+		update();
+	});
 }
 
 
@@ -233,9 +249,14 @@ void TimeLineWidget::paintEvent( QPaintEvent * )
 
 	bool const loopPointsActive = m_timeline->loopEnabled();
 
-	// Draw the main loop rectangle (inner fill only)
-	QRect outerRectangle( loopStart, loopRectMargin, loopRectWidth - 1, loopRectHeight - 1 );
-	p.fillRect( outerRectangle, loopPointsActive ? getActiveLoopBrush() : getInactiveLoopBrush());
+	// Clamp the painted loop rectangle to the visible band so huge widths at extreme zoom don't choke QPainter
+	const int visLoopLeft = std::clamp(loopStart, m_xOffset - 4, width() + 4);
+	const int visLoopRight = std::clamp(loopEndR, m_xOffset - 4, width() + 4);
+	QRect outerRectangle(visLoopLeft, loopRectMargin, std::max(0, visLoopRight - visLoopLeft - 1), loopRectHeight - 1);
+	if (visLoopRight > visLoopLeft)
+	{
+		p.fillRect(outerRectangle, loopPointsActive ? getActiveLoopBrush() : getInactiveLoopBrush());
+	}
 
 	// Draw the bar lines and numbers
 	// Activate hinting on the font
@@ -248,38 +269,123 @@ void TimeLineWidget::paintEvent( QPaintEvent * )
 	QColor const & barLineColor = getBarLineColor();
 	QColor const & barNumberColor = getBarNumberColor();
 
-	bar_t barNumber = m_begin.getBar();
-	int const x = m_xOffset - ((static_cast<int>(m_begin * m_ppb) / TimePos::ticksPerBar()) % static_cast<int>(m_ppb));
+	const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
+	const bar_t firstBar = m_begin.getBar();
+	const int remTicks = m_begin.getTicks() - firstBar * ticksPerBar;
+	const double firstBarX = m_xOffset - (static_cast<double>(remTicks) * m_ppb / ticksPerBar);
 
 	// Double the interval between bar numbers until they are far enough apart
 	int barLabelInterval = 1;
 	while (barLabelInterval * m_ppb < MIN_BAR_LABEL_DISTANCE) { barLabelInterval *= 2; }
 
-	for( int i = 0; x + i * m_ppb < width(); ++i )
-	{
-		++barNumber;
-		if ((barNumber - 1) % barLabelInterval == 0)
-		{
-			const int cx = x + qRound( i * m_ppb );
-			p.setPen( barLineColor );
-			p.drawLine( cx, 5, cx, height - 6 );
+	const int numBeats = std::max(1, Engine::getSong()->getTimeSigModel().getNumerator());
+	const double pixelsPerBeat = static_cast<double>(m_ppb) / numBeats;
+	const int subsPerBeat = 4;
+	const double pixelsPerSub = pixelsPerBeat / subsPerBeat;
+	const bool showBeatLabels = pixelsPerBeat >= MIN_BAR_LABEL_DISTANCE;
+	const bool showBeatTicks = !showBeatLabels && pixelsPerBeat >= 12.0;
+	const bool showSubLabels = showBeatLabels && pixelsPerSub >= MIN_BAR_LABEL_DISTANCE;
+	const bool showSubTicks = showBeatLabels && !showSubLabels && pixelsPerSub >= 10.0;
+	const double pixelsPerFineSub = pixelsPerSub / 4.0;
+	const bool showFineTicks = showSubLabels && pixelsPerFineSub >= 8.0;
 
-			const QString s = QString::number( barNumber );
-			p.setPen( barNumberColor );
-			p.drawText( cx + 5, ((height - fontHeight) / 2) + fontAscent, s );
+	QColor subLineColor = barLineColor;
+	subLineColor.setAlpha(std::min(subLineColor.alpha(), 140));
+	QColor fineLineColor = barLineColor;
+	fineLineColor.setAlpha(std::min(fineLineColor.alpha(), 80));
+	QColor subNumberColor = barNumberColor;
+	subNumberColor.setAlpha(std::min(subNumberColor.alpha(), 185));
+
+	const int textBaseline = ((height - fontHeight) / 2) + fontAscent;
+
+	for (int i = 0; firstBarX + i * static_cast<double>(m_ppb) < width(); ++i)
+	{
+		const bar_t barNumber = firstBar + i + 1;
+		const double barStartX = firstBarX + i * static_cast<double>(m_ppb);
+
+		if ((barNumber - 1) % barLabelInterval == 0 && barStartX >= m_xOffset - 60)
+		{
+			const int cx = static_cast<int>(std::lround(barStartX));
+			p.setPen(barLineColor);
+			p.drawLine(cx, 5, cx, height - 6);
+
+			const QString s = QString::number(barNumber);
+			p.setPen(barNumberColor);
+			p.drawText(cx + 5, textBaseline, s);
+		}
+
+		// When zoomed in close, draw beat and subdivision ticks/labels inside each visible bar
+		if (showBeatLabels || showBeatTicks)
+		{
+			for (int beat = 0; beat < numBeats; ++beat)
+			{
+				const double beatX = barStartX + beat * pixelsPerBeat;
+				if (beatX + pixelsPerBeat < m_xOffset - 40) { continue; }
+				if (beatX > width()) { break; }
+
+				if (beat > 0 && beatX >= m_xOffset - 40)
+				{
+					const int bx = static_cast<int>(std::lround(beatX));
+					p.setPen(subLineColor);
+					p.drawLine(bx, showBeatLabels ? 6 : height - 8, bx, height - 5);
+					if (showBeatLabels)
+					{
+						p.setPen(subNumberColor);
+						p.drawText(bx + 4, textBaseline, QString("%1.%2").arg(barNumber).arg(beat + 1));
+					}
+				}
+
+				if (showSubLabels || showSubTicks)
+				{
+					for (int sub = 0; sub < subsPerBeat; ++sub)
+					{
+						const double subX = beatX + sub * pixelsPerSub;
+						if (subX + pixelsPerSub < m_xOffset - 40) { continue; }
+						if (subX > width()) { break; }
+
+						if (sub > 0 && subX >= m_xOffset - 40)
+						{
+							const int sx = static_cast<int>(std::lround(subX));
+							p.setPen(fineLineColor);
+							p.drawLine(sx, showSubLabels ? 7 : height - 7, sx, height - 4);
+							if (showSubLabels)
+							{
+								p.setPen(subNumberColor);
+								p.drawText(sx + 4, textBaseline, QString("%1.%2.%3").arg(barNumber).arg(beat + 1).arg(sub + 1));
+							}
+						}
+
+						if (showFineTicks)
+						{
+							p.setPen(fineLineColor);
+							for (int fine = 1; fine < 4; ++fine)
+							{
+								const double fx = subX + fine * pixelsPerFineSub;
+								if (fx < m_xOffset) { continue; }
+								if (fx > width()) { break; }
+								const int ix = static_cast<int>(std::lround(fx));
+								p.drawLine(ix, height - 6, ix, height - 3);
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 
-	// Draw the loop rectangle's outer outline
-	p.setPen( loopPointsActive ? getActiveLoopColor() : getInactiveLoopColor() );
-	p.setBrush( Qt::NoBrush );
-	p.drawRect( outerRectangle );
+	if (visLoopRight > visLoopLeft)
+	{
+		// Draw the loop rectangle's outer outline
+		p.setPen( loopPointsActive ? getActiveLoopColor() : getInactiveLoopColor() );
+		p.setBrush( Qt::NoBrush );
+		p.drawRect( outerRectangle );
 
-	// Draw the loop rectangle's inner outline
-	QRect innerRectangle = outerRectangle.adjusted( 1, 1, -1, -1 );
-	p.setPen( loopPointsActive ? getActiveLoopInnerColor() : getInactiveLoopInnerColor() );
-	p.setBrush( Qt::NoBrush );
-	p.drawRect( innerRectangle );
+		// Draw the loop rectangle's inner outline
+		QRect innerRectangle = outerRectangle.adjusted( 1, 1, -1, -1 );
+		p.setPen( loopPointsActive ? getActiveLoopInnerColor() : getInactiveLoopInnerColor() );
+		p.setBrush( Qt::NoBrush );
+		p.drawRect( innerRectangle );
+	}
 	
 	// Draw loop handles if necessary
 	const auto handleMode = ConfigManager::inst()->value("app", "loopmarkermode") == "handles";
@@ -311,7 +417,7 @@ auto TimeLineWidget::getClickedTime(const int xPosition) const -> TimePos
 {
 	// How far into the timeline we clicked, measuring pixels from the leftmost part of the editor
 	const auto pixelDelta = std::max(xPosition - m_xOffset, 0);
-	return m_begin + static_cast<int>(pixelDelta * TimePos::ticksPerBar() / m_ppb);
+	return m_begin + static_cast<tick_t>(static_cast<double>(pixelDelta) * TimePos::ticksPerBar() / m_ppb);
 }
 
 auto TimeLineWidget::getLoopAction(QMouseEvent* event) const -> TimeLineWidget::Action

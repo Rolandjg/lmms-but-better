@@ -48,7 +48,7 @@ JournallingObject::~JournallingObject()
 {
 	if( Engine::projectJournal() )
 	{
-		Engine::projectJournal()->freeID( id() );
+		Engine::projectJournal()->freeID( id(), this );
 	}
 }
 
@@ -135,7 +135,7 @@ void JournallingObject::changeID( jo_id_t _id )
 			return;
 		}
 
-		Engine::projectJournal()->freeID( m_id );
+		Engine::projectJournal()->freeID( m_id, this );
 		Engine::projectJournal()->reallocID( _id, this );
 		m_id = _id;
 	}

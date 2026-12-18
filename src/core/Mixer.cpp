@@ -280,6 +280,8 @@ Mixer::~Mixer()
 
 int Mixer::createChannel()
 {
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+
 	const int index = m_mixerChannels.size();
 	// create new channel
 	m_mixerChannels.push_back( new MixerChannel( index, this ) );
@@ -288,7 +290,8 @@ int Mixer::createChannel()
 	clearChannel( index );
 
 	// if there is a soloed channel, mute the new track
-	if (m_lastSoloed != -1 && m_mixerChannels[m_lastSoloed]->m_soloModel.value())
+	if (m_lastSoloed >= 0 && static_cast<std::size_t>(m_lastSoloed) < m_mixerChannels.size()
+		&& m_mixerChannels[m_lastSoloed]->m_soloModel.value())
 	{
 		m_mixerChannels[index]->m_muteBeforeSolo = m_mixerChannels[index]->m_muteModel.value();
 		m_mixerChannels[index]->m_muteModel.setValue(true);
@@ -444,6 +447,8 @@ void Mixer::deleteChannel( int index )
 
 void Mixer::moveChannelLeft( int index )
 {
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+
 	// can't move master or first channel
 	if (index <= 1 || static_cast<std::size_t>(index) >= m_mixerChannels.size())
 	{
@@ -662,6 +667,10 @@ FloatModel * Mixer::channelSendModel( mix_ch_t fromChannel, mix_ch_t toChannel )
 
 void Mixer::mixToChannel(const AudioBuffer& buffer, mix_ch_t dest)
 {
+	if (dest < 0 || static_cast<std::size_t>(dest) >= m_mixerChannels.size())
+	{
+		return;
+	}
 	const auto channel = m_mixerChannels[dest];
 	if (!channel->m_muteModel.value())
 	{

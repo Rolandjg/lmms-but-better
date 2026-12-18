@@ -33,6 +33,8 @@
 
 #include <fftw3.h>
 
+#include "fft_helpers.h"
+
 namespace lmms::formant
 {
 
@@ -280,11 +282,14 @@ public:
 	{
 		m_time = static_cast<float*>(fftwf_malloc(sizeof(float) * MaxSize));
 		m_spec = static_cast<fftwf_complex*>(fftwf_malloc(sizeof(fftwf_complex) * (MaxSize / 2 + 1)));
-		for (int i = 0; i < 2; ++i)
 		{
-			const int n = MaxSize >> (1 - i);
-			m_forward[i] = fftwf_plan_dft_r2c_1d(n, m_time, m_spec, FFTW_ESTIMATE);
-			m_inverse[i] = fftwf_plan_dft_c2r_1d(n, m_spec, m_time, FFTW_ESTIMATE);
+			std::lock_guard<std::mutex> fftwLock(lmms::fftwPlannerMutex());
+			for (int i = 0; i < 2; ++i)
+			{
+				const int n = MaxSize >> (1 - i);
+				m_forward[i] = fftwf_plan_dft_r2c_1d(n, m_time, m_spec, FFTW_ESTIMATE);
+				m_inverse[i] = fftwf_plan_dft_c2r_1d(n, m_spec, m_time, FFTW_ESTIMATE);
+			}
 		}
 		const std::size_t bins = MaxSize / 2 + 1;
 		for (auto* v : {&m_mag, &m_phase, &m_prevPhase, &m_prevRot, &m_newRot, &m_logMag, &m_env,
@@ -305,10 +310,13 @@ public:
 
 	~SpectralEngine()
 	{
-		for (int i = 0; i < 2; ++i)
 		{
-			fftwf_destroy_plan(m_forward[i]);
-			fftwf_destroy_plan(m_inverse[i]);
+			std::lock_guard<std::mutex> fftwLock(lmms::fftwPlannerMutex());
+			for (int i = 0; i < 2; ++i)
+			{
+				fftwf_destroy_plan(m_forward[i]);
+				fftwf_destroy_plan(m_inverse[i]);
+			}
 		}
 		fftwf_free(m_time);
 		fftwf_free(m_spec);

@@ -28,6 +28,7 @@
 
 #include "lmms_export.h"
 
+#include <mutex>
 #include <vector>
 #include <fftw3.h>
 
@@ -104,6 +105,11 @@ int LMMS_EXPORT absspec(const fftwf_complex *complex_buffer, float *absspec_buff
  */
 int LMMS_EXPORT compressbands(const float * _absspec_buffer, float * _compressedband,
 			int _num_old, int _num_new, int _bottom, int _top);
+
+/**	Global mutex protecting FFTW3 planner calls (fftwf_plan_* / fftwf_destroy_plan),
+ *	which mutate shared global planner state and are not thread-safe.
+ */
+std::mutex& LMMS_EXPORT fftwPlannerMutex();
 
 
 } // namespace lmms

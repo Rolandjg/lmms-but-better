@@ -643,8 +643,12 @@ lmms--gui--TrackOperationsWidget QPushButton::menu-indicator {
 	image: none;
 }
 
-lmms--gui--TrackOperationsWidget QPushButton {
-	image: url("resources:gear.svg");
+QPushButton#btn-track-remove {
+	image: url("resources:track_remove.svg");
+}
+
+QPushButton#btn-track-menu {
+	image: url("resources:track_menu.svg");
 }
 
 QPushButton#btn-mute,
@@ -678,11 +682,21 @@ lmms--gui--TrackOperationsWidget QPushButton:hover {
 	background: rgba(255, 255, 255, 14);
 }
 
+QPushButton#btn-track-remove:hover {
+	border: 1 solid rgba(240, 106, 110, 180);
+	background: rgba(229, 72, 77, 110);
+}
+
 QPushButton#btn-stepper-down:pressed,
 QPushButton#btn-stepper-left:pressed,
 QPushButton#btn-stepper-right:pressed,
 lmms--gui--TrackOperationsWidget QPushButton:pressed {
 	background: rgba(0, 0, 0, 60);
+}
+
+QPushButton#btn-track-remove:pressed {
+	border: 1 solid #f06a6e;
+	background: #e5484d;
 }
 
 QPushButton#btn-mute-inv,

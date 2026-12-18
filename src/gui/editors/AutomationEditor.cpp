@@ -196,12 +196,18 @@ void AutomationEditor::setCurrentClip(AutomationClip * new_clip )
 		m_clip->disconnect(this);
 	}
 
+	m_action = Action::None;
+	m_mouseDownLeft = false;
+	m_mouseDownRight = false;
 	m_clip = new_clip;
 
 	if (m_clip != nullptr)
 	{
 		connect(m_clip, SIGNAL(dataChanged()), this, SLOT(update()));
 		connect(m_clip, &AutomationClip::lengthChanged, this, qOverload<>(&QWidget::update));
+		connect(m_clip, &Clip::destroyedClip, this, [this]() {
+			setCurrentClip(nullptr);
+		});
 	}
 
 	emit currentClipChanged();
@@ -1073,8 +1079,15 @@ void AutomationEditor::setGhostSample(SampleClip* newGhostSample)
 {
 	// Expects a pointer to a Sample buffer or nullptr.
 	m_ghostSample = newGhostSample;
-	m_renderSample = true;
-	m_sampleThumbnail = SampleThumbnail{newGhostSample->sample()};
+	if (newGhostSample)
+	{
+		m_renderSample = true;
+		m_sampleThumbnail = SampleThumbnail{newGhostSample->sample()};
+	}
+	else
+	{
+		m_renderSample = false;
+	}
 }
 
 void AutomationEditor::paintEvent(QPaintEvent * pe )
@@ -1331,71 +1344,79 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 	// following code draws all visible values
 	// NEEDS Change in CSS
 	// int len_ticks = 4;
-	timeMap& time_map = m_clip->getTimeMap();
-
-	// Don't bother doing/rendering anything if there is no automation points
-	if (time_map.size() > 0)
 	{
-		timeMap::iterator it = time_map.begin();
-		while (std::next(it) != time_map.end())
+		QMutexLocker clipLock(&m_clip->m_clipMutex);
+		timeMap& time_map = m_clip->getTimeMap();
+
+		// Don't bother doing/rendering anything if there is no automation points
+		if (time_map.size() > 0)
 		{
-			// skip this section if it occurs completely before the
-			// visible area
-			const auto nit = std::next(it);
-
-			int next_x = xCoordOfTick(POS(nit));
-			if (next_x < 0)
+			timeMap::iterator it = time_map.begin();
+			while (std::next(it) != time_map.end())
 			{
+				// skip this section if it occurs completely before the
+				// visible area
+				const auto nit = std::next(it);
+
+				int next_x = xCoordOfTick(POS(nit));
+				if (next_x < 0)
+				{
+					++it;
+					continue;
+				}
+
+				int x = xCoordOfTick(POS(it));
+				if (x > width()) { break; }
+
+				float* values = m_clip->valuesAfter(POS(it));
+				if (!values)
+				{
+					++it;
+					continue;
+				}
+
+				// We are creating a path to draw a polygon representing the values between two
+				// nodes. When we have two nodes with discrete progression, we will basically have
+				// a rectangle with the outValue of the first node (that's why nextValue will match
+				// the outValue of the current node). When we have nodes with linear or cubic progression
+				// the value of the end of the shape between the two nodes will be the inValue of
+				// the next node.
+				float nextValue
+					= m_clip->progressionType() == AutomationClip::ProgressionType::Discrete ? OUTVAL(it) : INVAL(nit);
+
+				p.setRenderHints(QPainter::Antialiasing, true);
+				QPainterPath path;
+				path.moveTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
+				for (int i = 0; i < POS(nit) - POS(it); ++i)
+				{
+					path.lineTo(QPointF(xCoordOfTick(POS(it) + i), yCoordOfLevel(values[i])));
+				}
+				path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(nextValue)));
+				path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(0)));
+				path.lineTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
+				p.fillPath(path, m_graphColor);
+				p.setRenderHints(QPainter::Antialiasing, false);
+				delete[] values;
+
+				// Draw circle
+				drawAutomationPoint(p, it);
+				// Draw tangents if necessary (only for manually edited tangents)
+				if (m_clip->canEditTangents() && LOCKEDTAN(it)) { drawAutomationTangents(p, it); }
+
 				++it;
-				continue;
 			}
 
-			int x = xCoordOfTick(POS(it));
-			if (x > width()) { break; }
-
-			float* values = m_clip->valuesAfter(POS(it));
-
-			// We are creating a path to draw a polygon representing the values between two
-			// nodes. When we have two nodes with discrete progression, we will basically have
-			// a rectangle with the outValue of the first node (that's why nextValue will match
-			// the outValue of the current node). When we have nodes with linear or cubic progression
-			// the value of the end of the shape between the two nodes will be the inValue of
-			// the next node.
-			float nextValue
-				= m_clip->progressionType() == AutomationClip::ProgressionType::Discrete ? OUTVAL(it) : INVAL(nit);
-
-			p.setRenderHints(QPainter::Antialiasing, true);
-			QPainterPath path;
-			path.moveTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
-			for (int i = 0; i < POS(nit) - POS(it); ++i)
+			for (int i = POS(it), x = xCoordOfTick(i); x <= width(); i++, x = xCoordOfTick(i))
 			{
-				path.lineTo(QPointF(xCoordOfTick(POS(it) + i), yCoordOfLevel(values[i])));
+				// Draws the rectangle representing the value after the last node (for
+				// that reason we use outValue).
+				drawLevelTick(p, i, OUTVAL(it));
 			}
-			path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(nextValue)));
-			path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(0)));
-			path.lineTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
-			p.fillPath(path, m_graphColor);
-			p.setRenderHints(QPainter::Antialiasing, false);
-			delete[] values;
-
-			// Draw circle
+			// Draw circle(the last one)
 			drawAutomationPoint(p, it);
 			// Draw tangents if necessary (only for manually edited tangents)
 			if (m_clip->canEditTangents() && LOCKEDTAN(it)) { drawAutomationTangents(p, it); }
-
-			++it;
 		}
-
-		for (int i = POS(it), x = xCoordOfTick(i); x <= width(); i++, x = xCoordOfTick(i))
-		{
-			// Draws the rectangle representing the value after the last node (for
-			// that reason we use outValue).
-			drawLevelTick(p, i, OUTVAL(it));
-		}
-		// Draw circle(the last one)
-		drawAutomationPoint(p, it);
-		// Draw tangents if necessary (only for manually edited tangents)
-		if (m_clip->canEditTangents() && LOCKEDTAN(it)) { drawAutomationTangents(p, it); }
 	}
 
 	// draw clip bounds overlay

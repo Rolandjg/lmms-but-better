@@ -28,6 +28,7 @@
 #include <QInputDialog>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QPainterPath>  // IWYU pragma: keep
 #include <QMenu>
 #include <cmath>
@@ -94,10 +95,23 @@ void AutomationClipView::openInAutomationEditor()
 
 void AutomationClipView::update()
 {
+	if (!m_clip) { return; }
 	setToolTip(m_clip->name() + "\n" + tr("Drag a point to move it. Click the line or <Shift>-click to add a point, "
 		"right-click a point to remove it, double-click a point to type its value."));
 
 	ClipView::update();
+}
+
+
+
+
+void AutomationClipView::onClipDestroyed()
+{
+	m_clip = nullptr;
+	m_dragNode.reset();
+	m_hoverNode.reset();
+	m_hoverCurve = false;
+	ClipView::onClipDestroyed();
 }
 
 
@@ -276,6 +290,7 @@ void AutomationClipView::contextMenuEvent(QContextMenuEvent* cme)
 
 void AutomationClipView::mousePressEvent(QMouseEvent* me)
 {
+	if (!m_clip) { return; }
 	m_skipContextMenu = false;
 	const auto pos = position(me);
 
@@ -323,6 +338,7 @@ void AutomationClipView::mousePressEvent(QMouseEvent* me)
 
 void AutomationClipView::mouseMoveEvent(QMouseEvent* me)
 {
+	if (!m_clip) { return; }
 	if (m_dragNode)
 	{
 		const auto pos = position(me) - m_dragOffset;
@@ -349,6 +365,11 @@ void AutomationClipView::mouseMoveEvent(QMouseEvent* me)
 
 void AutomationClipView::mouseReleaseEvent(QMouseEvent* me)
 {
+	if (!m_clip)
+	{
+		m_dragNode.reset();
+		return;
+	}
 	if (m_dragNode)
 	{
 		if (me->button() == Qt::LeftButton)
@@ -371,6 +392,7 @@ void AutomationClipView::mouseReleaseEvent(QMouseEvent* me)
 
 void AutomationClipView::mouseDoubleClickEvent( QMouseEvent * me )
 {
+	if (!m_clip) { return; }
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
 
 	if(me->button() != Qt::LeftButton)
@@ -628,11 +650,15 @@ void AutomationClipView::paintNodes(QPainter& p)
 
 
 
-void AutomationClipView::paintEvent( QPaintEvent * )
+void AutomationClipView::paintEvent( QPaintEvent * pe )
 {
+	if (!m_clip) { return; }
 	QPainter painter( this );
 
-	if( !needsUpdate() )
+	constexpr int MaxCachedClipWidth = 4096;
+	const bool useCache = width() <= MaxCachedClipWidth;
+
+	if (useCache && !needsUpdate() && !m_paintPixmap.isNull() && m_paintPixmap.size() == size())
 	{
 		painter.drawPixmap( 0, 0, m_paintPixmap );
 		return;
@@ -640,12 +666,21 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 
 	setNeedsUpdate( false );
 
-	if (m_paintPixmap.isNull() || m_paintPixmap.size() != size())
+	QPainter cachePainter;
+	if (useCache)
 	{
-		m_paintPixmap = QPixmap(size());
+		if (m_paintPixmap.isNull() || m_paintPixmap.size() != size())
+		{
+			m_paintPixmap = QPixmap(size());
+		}
+		cachePainter.begin(&m_paintPixmap);
+	}
+	else if (!m_paintPixmap.isNull())
+	{
+		m_paintPixmap = QPixmap();
 	}
 
-	QPainter p( &m_paintPixmap );
+	QPainter& p = useCache ? cachePainter : painter;
 
 	QLinearGradient lingrad( 0, 0, 0, height() );
 	QColor c = getColorForDisplay( painter.background().color() );
@@ -656,18 +691,26 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	lingrad.setColorAt( 1, c.darker( 300 ) );
 	lingrad.setColorAt( 0, c );
 
-	beginClipPaint(p, m_paintPixmap, rect());
-
-	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
-	p.fillRect( rect(), QColor( 0, 0, 0 ) );
-
-	if( gradient() )
+	if (useCache)
 	{
-		p.fillRect( rect(), lingrad );
+		beginClipPaint(p, m_paintPixmap, rect());
 	}
 	else
 	{
-		p.fillRect( rect(), c );
+		p.setClipRect(pe->rect().intersected(rect()));
+	}
+
+	const QRect fillArea = useCache ? rect() : pe->rect().intersected(rect());
+	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
+	p.fillRect(fillArea, QColor( 0, 0, 0 ));
+
+	if( gradient() )
+	{
+		p.fillRect(fillArea, lingrad);
+	}
+	else
+	{
+		p.fillRect(fillArea, c);
 	}
 
 	// pixels per bar
@@ -698,83 +741,97 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	lin2grad.setColorAt( 0, col.darker( 150 ) );
 
 	p.setRenderHints( QPainter::Antialiasing, true );
-	for( AutomationClip::timeMap::const_iterator it =
-						m_clip->getTimeMap().begin();
-					it != m_clip->getTimeMap().end(); ++it )
 	{
-		const auto nit = std::next(it);
-
-		if (nit == m_clip->getTimeMap().end())
+		QMutexLocker clipLock(&m_clip->m_clipMutex);
+		for (AutomationClip::timeMap::const_iterator it = m_clip->getTimeMap().begin();
+			it != m_clip->getTimeMap().end(); ++it)
 		{
-			const float x1 = POS(it) * ppTick + offset;
-			const auto x2 = (float)(width() - BORDER_WIDTH);
-			if( x1 > ( width() - BORDER_WIDTH ) ) break;
-			// We are drawing the space after the last node, so we use the outValue
-			if( gradient() )
+			const auto nit = std::next(it);
+
+			if (nit == m_clip->getTimeMap().end())
 			{
-				p.fillRect(QRectF(x1, 0.0f, x2 - x1, OUTVAL(it)), lin2grad);
+				const float x1 = POS(it) * ppTick + offset;
+				const auto x2 = (float)(width() - BORDER_WIDTH);
+				if (x1 > (width() - BORDER_WIDTH)) { break; }
+				// We are drawing the space after the last node, so we use the outValue
+				if (gradient())
+				{
+					p.fillRect(QRectF(x1, 0.0f, x2 - x1, OUTVAL(it)), lin2grad);
+				}
+				else
+				{
+					p.fillRect(QRectF(x1, 0.0f, x2 - x1, OUTVAL(it)), col);
+				}
+				break;
+			}
+
+			float* values = m_clip->valuesAfter(POS(it));
+			if (!values) { continue; }
+
+			// We are creating a path to draw a polygon representing the values between two
+			// nodes. When we have two nodes with discrete progression, we will basically have
+			// a rectangle with the outValue of the first node (that's why nextValue will match
+			// the outValue of the current node). When we have nodes with linear or cubic progression
+			// the value of the end of the shape between the two nodes will be the inValue of
+			// the next node.
+			float nextValue = m_clip->progressionType() == AutomationClip::ProgressionType::Discrete
+				? OUTVAL(it)
+				: INVAL(nit);
+
+			QPainterPath path;
+			QPointF origin = QPointF(POS(it) * ppTick + offset, 0.0f);
+			path.moveTo(origin);
+			path.moveTo(QPointF(POS(it) * ppTick + offset, values[0]));
+			for (int i = POS(it) + 1; i < POS(nit); ++i)
+			{
+				float x = i * ppTick + offset;
+				if (x > (width() - BORDER_WIDTH)) { break; }
+				float value = values[i - POS(it)];
+				path.lineTo(QPointF(x, value));
+			}
+			path.lineTo((POS(nit)) * ppTick + offset, nextValue);
+			path.lineTo((POS(nit)) * ppTick + offset, 0.0f);
+			path.lineTo(origin);
+
+			if (gradient())
+			{
+				p.fillPath(path, lin2grad);
 			}
 			else
 			{
-				p.fillRect(QRectF(x1, 0.0f, x2 - x1, OUTVAL(it)), col);
+				p.fillPath(path, col);
 			}
-			break;
+			delete[] values;
 		}
-
-		float *values = m_clip->valuesAfter(POS(it));
-
-		// We are creating a path to draw a polygon representing the values between two
-		// nodes. When we have two nodes with discrete progression, we will basically have
-		// a rectangle with the outValue of the first node (that's why nextValue will match
-		// the outValue of the current node). When we have nodes with linear or cubic progression
-		// the value of the end of the shape between the two nodes will be the inValue of
-		// the next node.
-		float nextValue = m_clip->progressionType() == AutomationClip::ProgressionType::Discrete
-			? OUTVAL(it)
-			: INVAL(nit);
-
-		QPainterPath path;
-		QPointF origin = QPointF(POS(it) * ppTick + offset, 0.0f);
-		path.moveTo(origin);
-		path.moveTo(QPointF(POS(it) * ppTick + offset, values[0]));
-		for (int i = POS(it) + 1; i < POS(nit); ++i)
-		{
-			float x = i * ppTick + offset;
-			if(x > (width() - BORDER_WIDTH)) break;
-			float value = values[i - POS(it)];
-			path.lineTo(QPointF(x, value));
-		}
-		path.lineTo((POS(nit)) * ppTick + offset, nextValue);
-		path.lineTo((POS(nit)) * ppTick + offset, 0.0f);
-		path.lineTo(origin);
-
-		if( gradient() )
-		{
-			p.fillPath( path, lin2grad );
-		}
-		else
-		{
-			p.fillPath( path, col );
-		}
-		delete [] values;
 	}
 
 	p.setRenderHints( QPainter::Antialiasing, false );
 	p.resetTransform();
 
-	// bar lines
+	// bar lines (clipped to visible/dirty region so deep zoom never iterates millions of offscreen bars or overflows int)
 	const int lineSize = 3;
 	p.setPen( c.darker( 300 ) );
 
-	for (bar_t b = 1; b < width() - BORDER_WIDTH; ++b)
+	if (ppb > 0.f)
 	{
-		const int bx = BORDER_WIDTH + static_cast<int>(ppb * b) - 2;
+		const QRect dirty = useCache ? rect() : pe->rect().intersected(rect());
+		const double firstX = static_cast<double>(dirty.left()) - static_cast<double>(offset) - BORDER_WIDTH + 2.0;
+		const double lastX = static_cast<double>(dirty.right()) - static_cast<double>(offset) - BORDER_WIDTH + 2.0;
+		const qint64 firstBar = std::max<qint64>(1, static_cast<qint64>(std::floor(firstX / static_cast<double>(ppb))));
+		const qint64 lastBar = static_cast<qint64>(std::ceil(lastX / static_cast<double>(ppb)));
+		const int maxX = std::min(dirty.right(), width() - BORDER_WIDTH);
+		for (qint64 b = firstBar; b <= lastBar; ++b)
+		{
+			const qint64 rawX = BORDER_WIDTH + static_cast<qint64>(std::llround(static_cast<double>(ppb) * b)) - 2 + offset;
+			if (rawX > maxX) { break; }
+			if (rawX < dirty.left()) { continue; }
+			const int x = static_cast<int>(rawX);
+			//top line
+			p.drawLine(x, BORDER_WIDTH, x, BORDER_WIDTH + lineSize);
 
-		//top line
-		p.drawLine(bx + offset, BORDER_WIDTH, bx + offset, BORDER_WIDTH + lineSize);
-
-		//bottom line
-		p.drawLine(bx + offset, rect().bottom() - (lineSize + BORDER_WIDTH), bx + offset, rect().bottom() - BORDER_WIDTH);
+			//bottom line
+			p.drawLine(x, rect().bottom() - (lineSize + BORDER_WIDTH), x, rect().bottom() - BORDER_WIDTH);
+		}
 	}
 
 	// recording icon for when recording automation
@@ -807,9 +864,11 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 		p.drawLine(m_markerPos, rect().bottom(), m_markerPos, rect().top());
 	}
 
-	p.end();
-
-	painter.drawPixmap( 0, 0, m_paintPixmap );
+	if (useCache)
+	{
+		cachePainter.end();
+		painter.drawPixmap( 0, 0, m_paintPixmap );
+	}
 }
 
 

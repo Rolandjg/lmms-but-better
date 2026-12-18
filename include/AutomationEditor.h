@@ -178,7 +178,7 @@ protected slots:
 
 	void resetGhostNotes()
 	{
-		m_ghostNotes = nullptr;
+		m_ghostNotes.clear(); // assigning nullptr would need MidiClip to be a complete type here
 		m_ghostSample = nullptr;
 		update();
 	}
@@ -234,14 +234,14 @@ private:
 
 	FloatModel * m_tensionModel;
 
-	AutomationClip * m_clip;
+	QPointer<AutomationClip> m_clip;
 	float m_minLevel;
 	float m_maxLevel;
 	float m_step;
 	float m_bottomLevel;
 	float m_topLevel;
 
-	MidiClip* m_ghostNotes = nullptr;
+	QPointer<MidiClip> m_ghostNotes; // starts out null
 	QPointer<SampleClip> m_ghostSample = nullptr; // QPointer to set to nullptr on deletion
 	bool m_renderSample = false;
 

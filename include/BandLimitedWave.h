@@ -29,6 +29,8 @@
 class QDataStream;
 class QString;
 
+#include <atomic>
+
 #include "lmms_export.h"
 #include "interpolation.h"
 #include "LmmsTypes.h"
@@ -167,7 +169,7 @@ public:
 
 	static void generateWaves();
 
-	static bool s_wavesGenerated;
+	static std::atomic<bool> s_wavesGenerated;
 
 	static std::array<WaveMipMap, NumWaveforms> s_waveforms;
 

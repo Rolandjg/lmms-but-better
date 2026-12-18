@@ -249,8 +249,10 @@ void SampleTrack::setPlayingClips( bool isPlaying )
 	for( int i = 0; i < numOfClips(); ++i )
 	{
 		Clip * clip = getClip( i );
-		auto sClip = dynamic_cast<SampleClip*>(clip);
-		sClip->setIsPlaying( isPlaying );
+		if (auto* sClip = dynamic_cast<SampleClip*>(clip))
+		{
+			sClip->setIsPlaying( isPlaying );
+		}
 	}
 }
 

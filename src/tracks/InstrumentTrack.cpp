@@ -406,6 +406,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 				}
 				else if (isSustainPedalPressed())
 				{
+					Engine::audioEngine()->requestChangeInModel();
 					for (NotePlayHandle* nph : m_sustainedNotes)
 					{
 						if (nph && nph->isReleased())
@@ -423,6 +424,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					}
 					m_sustainedNotes.clear();
 					m_sustainPedalPressed = false;
+					Engine::audioEngine()->doneChangeInModel();
 				}
 			}
 			if( event.controllerNumber() == MidiControllerAllSoundOff ||
@@ -560,6 +562,7 @@ void InstrumentTrack::silenceAllNotes( bool removeIPH )
 	Engine::audioEngine()->requestChangeInModel();
 	// invalidate all NotePlayHandles and PresetPreviewHandles linked to this track
 	m_processHandles.clear();
+	m_sustainedNotes.clear();
 
 	auto flags = PlayHandle::Type::NotePlayHandle | PlayHandle::Type::PresetPreviewHandle;
 	if( removeIPH )
@@ -1166,6 +1169,7 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	// We set MIDI CC enable to false so the knobs don't trigger MIDI CC events while
 	// they are being loaded. After all knobs are loaded we load the right value of m_midiCCEnable.
 	m_midiCCEnable->setValue(false);
+	bool instrumentReplaced = false;
 
 	QDomNode node = thisElement.firstChild();
 	while( !node.isNull() )
@@ -1203,12 +1207,28 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 				}
 				else
 				{
-					delete m_instrument;
+					// Detach the old instrument while the audio thread is paused so its
+					// source-latency callback cannot dereference a deleted instrument.
+					unlock();
+					Engine::audioEngine()->requestChangeInModel();
+					lock();
+					Instrument* oldInstrument = m_instrument;
 					m_instrument = nullptr;
-					m_instrument = Instrument::instantiate(
+					unlock();
+					Engine::audioEngine()->doneChangeInModel();
+					delete oldInstrument;
+
+					Instrument* newInstrument = Instrument::instantiate(
 						node.toElement().attribute("name"), this, &key);
-					m_instrument->restoreState(node.firstChildElement());
-					emit instrumentChanged();
+					Engine::audioEngine()->requestChangeInModel();
+					lock();
+					m_instrument = newInstrument;
+					Engine::audioEngine()->doneChangeInModel();
+					if (m_instrument)
+					{
+						m_instrument->restoreState(node.firstChildElement());
+					}
+					instrumentReplaced = true;
 				}
 			}
 			else if (node.nodeName() == "midicontrollers")
@@ -1225,15 +1245,26 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 					ControllerConnection::classNodeName() != node.nodeName() &&
 					!node.toElement().hasAttribute( "id" ))
 			{
-				delete m_instrument;
+				unlock();
+				Engine::audioEngine()->requestChangeInModel();
+				lock();
+				Instrument* oldInstrument = m_instrument;
 				m_instrument = nullptr;
-				m_instrument = Instrument::instantiate(
+				unlock();
+				Engine::audioEngine()->doneChangeInModel();
+				delete oldInstrument;
+
+				Instrument* newInstrument = Instrument::instantiate(
 					node.nodeName(), this, nullptr, true);
-				if (m_instrument->nodeName() == node.nodeName())
+				Engine::audioEngine()->requestChangeInModel();
+				lock();
+				m_instrument = newInstrument;
+				Engine::audioEngine()->doneChangeInModel();
+				if (m_instrument && m_instrument->nodeName() == node.nodeName())
 				{
 					m_instrument->restoreState(node.toElement());
 				}
-				emit instrumentChanged();
+				instrumentReplaced = true;
 			}
 		}
 		node = node.nextSibling();
@@ -1245,6 +1276,11 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	updatePitchRange();
 	m_midiSetupPending = true;
 	unlock();
+
+	if (instrumentReplaced)
+	{
+		emit instrumentChanged();
+	}
 }
 
 
@@ -1304,12 +1340,29 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 
 	silenceAllNotes( true );
 
+	// Detach the old instrument while the audio thread is paused: m_audioBusHandle's
+	// source-latency callback reads m_instrument without holding Track::lock(), so
+	// deleting m_instrument (or leaving it dangling during slow plugin instantiation)
+	// would cause a use-after-free on the audio thread.
+	Engine::audioEngine()->requestChangeInModel();
 	lock();
-	delete m_instrument;
-	m_instrument = Instrument::instantiate(_plugin_name, this,
+	Instrument* oldInstrument = m_instrument;
+	m_instrument = nullptr;
+	unlock();
+	Engine::audioEngine()->doneChangeInModel();
+
+	delete oldInstrument;
+
+	Instrument* newInstrument = Instrument::instantiate(_plugin_name, this,
 					key, keyFromDnd);
+
+	Engine::audioEngine()->requestChangeInModel();
+	lock();
+	m_instrument = newInstrument;
 	m_midiSetupPending = true;
 	unlock();
+	Engine::audioEngine()->doneChangeInModel();
+
 	setName(m_instrument->displayName());
 
 	emit instrumentChanged();

@@ -11,6 +11,7 @@
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "Note.h"
+#include "PatternStore.h"
 #include "ProjectRenderer.h"
 #include "ProjectResources.h"
 #include "SampleBuffer.h"
@@ -412,6 +413,42 @@ private slots:
 		}
 		QCOMPARE(foundMelodyNotes, 2);
 		QCOMPARE(foundBassNotes, 1);
+	}
+
+	void loadProjectWithXmlCommentInTrackContainerDoesNotHang()
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		const QString path = dir.filePath("comment.mmp");
+		auto* song = Engine::getSong();
+		song->createEmptyProject();
+		QVERIFY(song->saveProjectFile(path));
+
+		auto xml = QString::fromUtf8(readProject(path));
+		xml.replace("<trackcontainer type=\"song\">", "<trackcontainer type=\"song\"><!-- comment node -->");
+		{
+			QFile f(path);
+			QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+			f.write(xml.toUtf8());
+		}
+
+		song->createEmptyProject();
+		song->loadProject(path);
+		QVERIFY(!song->isLoadingProject());
+	}
+
+	void clearProjectResetsMasterMixerChannel()
+	{
+		auto* song = Engine::getSong();
+		song->createEmptyProject();
+		auto* master = Engine::mixer()->mixerChannel(0);
+		QVERIFY(master != nullptr);
+		master->m_volumeModel.setValue(0.25f);
+		master->m_muteModel.setValue(true);
+
+		song->clearProject();
+		QCOMPARE(master->m_volumeModel.value(), 1.0f);
+		QCOMPARE(master->m_muteModel.value(), false);
 	}
 };
 

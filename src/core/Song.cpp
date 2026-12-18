@@ -900,9 +900,17 @@ void Song::clearProject()
 
 	Engine::audioEngine()->requestChangeInModel();
 
+	auto* masterChannel = Engine::mixer()->mixerChannel(0);
+	const bool masterModified = masterChannel && (!masterChannel->m_fxChain.effects().empty()
+		|| masterChannel->m_volumeModel.value() != 1.0f
+		|| masterChannel->m_muteModel.value()
+		|| masterChannel->m_soloModel.value()
+		|| masterChannel->color().has_value());
+
 	const bool hadContent = !tracks().empty()
 		|| !Engine::patternStore()->tracks().empty()
 		|| Engine::mixer()->numChannels() > 1
+		|| masterModified
 		|| !m_controllers.empty();
 
 	if (hadContent)
@@ -1196,11 +1204,11 @@ void Song::loadProject( const QString & fileName )
 				++m_nLoadingTrack;
 				if (static_cast<Track::Type>(nd.toElement().attribute("type").toInt()) == Track::Type::Pattern)
 				{
-					n += nd.toElement().elementsByTagName("patterntrack").at(0)
+					m_nLoadingTrack += nd.toElement().elementsByTagName("patterntrack").at(0)
 						.toElement().firstChildElement().childNodes().count();
 				}
-				nd=nd.nextSibling();
 			}
+			nd=nd.nextSibling();
 		}
 	}
 
@@ -1580,7 +1588,7 @@ void Song::exportProjectMidi(const std::filesystem::path& filePath) const
 	TrackContainer::TrackList const & tracks = this->tracks();
 	TrackContainer::TrackList const & patternStoreTracks = Engine::patternStore()->tracks();
 
-	ExportFilter *exf = dynamic_cast<ExportFilter *> (Plugin::instantiate("midiexport", nullptr, nullptr));
+	std::unique_ptr<ExportFilter> exf(dynamic_cast<ExportFilter*>(Plugin::instantiate("midiexport", nullptr, nullptr)));
 	if (exf)
 	{
 		exf->tryExport(tracks, patternStoreTracks, getTempo(), m_masterPitchModel.value(), filePath);

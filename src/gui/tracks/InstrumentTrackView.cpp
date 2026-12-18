@@ -126,6 +126,12 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 							&_it->m_midiPort );
 		_it->m_midiPort.m_writablePortsMenu->setModel(
 							&_it->m_midiPort );
+		// Owned by this view too, so they are freed even if the track is deleted first
+		for (QMenu* portsMenu : {static_cast<QMenu*>(_it->m_midiPort.m_readablePortsMenu),
+			static_cast<QMenu*>(_it->m_midiPort.m_writablePortsMenu)})
+		{
+			portsMenu->setParent(this, portsMenu->windowFlags());
+		}
 		m_midiInputAction = m_midiMenu->addMenu(
 					_it->m_midiPort.m_readablePortsMenu );
 		m_midiOutputAction = m_midiMenu->addMenu(
@@ -193,8 +199,15 @@ InstrumentTrackView::~InstrumentTrackView()
 	delete m_window;
 	m_window = nullptr;
 
-	delete model()->m_midiPort.m_readablePortsMenu;
-	delete model()->m_midiPort.m_writablePortsMenu;
+	// The track can be deleted before this view (e.g. by undo/redo, which closes the view and deletes it later).
+	// Its port menus are then freed with this view's children instead.
+	if (auto* track = castModel<InstrumentTrack>())
+	{
+		delete track->m_midiPort.m_readablePortsMenu;
+		delete track->m_midiPort.m_writablePortsMenu;
+		track->m_midiPort.m_readablePortsMenu = nullptr;
+		track->m_midiPort.m_writablePortsMenu = nullptr;
+	}
 }
 
 
@@ -297,11 +310,26 @@ void InstrumentTrackView::modelChanged()
 
 void InstrumentTrackView::dragEnterEvent( QDragEnterEvent * _dee )
 {
-	InstrumentTrackWindow::dragEnterEventGeneric( _dee );
-	if( !_dee->isAccepted() )
+	// Let instrument/preset/track drags propagate to TrackContainerView so it can
+	// present unified insert-above / replace / insert-below drop zones.
+	TrackView::dragEnterEvent( _dee );
+}
+
+
+
+
+bool InstrumentTrackView::handleTrackReplaceDrop(QDropEvent* de, bool droppedOnLabel)
+{
+	getInstrumentTrackWindow()->dropEvent(de);
+	if (de->isAccepted())
 	{
-		TrackView::dragEnterEvent( _dee );
+		if (droppedOnLabel && m_tlb)
+		{
+			m_tlb->setChecked(true);
+		}
+		return true;
 	}
+	return TrackView::handleTrackReplaceDrop(de, droppedOnLabel);
 }
 
 
@@ -309,8 +337,11 @@ void InstrumentTrackView::dragEnterEvent( QDragEnterEvent * _dee )
 
 void InstrumentTrackView::dropEvent( QDropEvent * _de )
 {
-	getInstrumentTrackWindow()->dropEvent( _de );
 	TrackView::dropEvent( _de );
+	if (!_de->isAccepted())
+	{
+		handleTrackReplaceDrop( _de, false );
+	}
 }
 
 
@@ -439,6 +470,8 @@ QIcon InstrumentTrackView::determineIcon(InstrumentTrack* instrumentTrack)
 
 void InstrumentTrackView::corruptStateUpdate()
 {
+	// The track may already be gone while this view waits to be deleted (e.g. after undo/redo)
+	if (!model()) { return; }
 	if (model()->audioBusHandle()->isCorrupted())
 	{
 		m_activityIndicator->setState(FadeButton::State::Corrupted);

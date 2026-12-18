@@ -23,6 +23,7 @@
  */
 
 #include <cstdlib>
+#include <QCoreApplication>
 #include <QDomElement>
 
 #include "ProjectJournal.h"
@@ -54,10 +55,26 @@ ProjectJournal::ProjectJournal() :
 
 void ProjectJournal::undo()
 {
+	if (m_restoring) { return; }
+	m_restoring = true;
+	struct RestoreGuard
+	{
+		bool& flag;
+		~RestoreGuard() { flag = false; }
+	} guard{m_restoring};
+
+	// Destroy any pending deleteLater() clips/effects/views before looking up
+	// journal IDs so rapid undo cannot restore state onto a dying zombie or
+	// collide with its soon-to-be-freed ID.
+	if (QCoreApplication::instance())
+	{
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	}
+
 	while( !m_undoCheckPoints.isEmpty() )
 	{
 		CheckPoint c = m_undoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs[c.joID];
+		JournallingObject *jo = m_joIDs.value(c.joID, nullptr);
 
 		if( jo )
 		{
@@ -69,7 +86,10 @@ void ProjectJournal::undo()
 			setJournalling( false );
 			jo->restoreState( c.data.content().firstChildElement() );
 			setJournalling( prev );
-			Engine::getSong()->setModified();
+			if (auto* song = Engine::getSong())
+			{
+				song->setModified();
+			}
 
 			// loading AutomationClip connections correctly
 			if (!c.data.content().elementsByTagName("automationclip").isEmpty())
@@ -79,16 +99,34 @@ void ProjectJournal::undo()
 			break;
 		}
 	}
+
+	if (QCoreApplication::instance())
+	{
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	}
 }
 
 
 
 void ProjectJournal::redo()
 {
+	if (m_restoring) { return; }
+	m_restoring = true;
+	struct RestoreGuard
+	{
+		bool& flag;
+		~RestoreGuard() { flag = false; }
+	} guard{m_restoring};
+
+	if (QCoreApplication::instance())
+	{
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	}
+
 	while( !m_redoCheckPoints.isEmpty() )
 	{
 		CheckPoint c = m_redoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs[c.joID];
+		JournallingObject *jo = m_joIDs.value(c.joID, nullptr);
 
 		if( jo )
 		{
@@ -100,9 +138,23 @@ void ProjectJournal::redo()
 			setJournalling( false );
 			jo->restoreState( c.data.content().firstChildElement() );
 			setJournalling( prev );
-			Engine::getSong()->setModified();
+			if (auto* song = Engine::getSong())
+			{
+				song->setModified();
+			}
+
+			// loading AutomationClip connections correctly
+			if (!c.data.content().elementsByTagName("automationclip").isEmpty())
+			{
+				AutomationClip::resolveAllIDs();
+			}
 			break;
 		}
+	}
+
+	if (QCoreApplication::instance())
+	{
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 	}
 }
 

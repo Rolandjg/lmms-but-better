@@ -240,6 +240,7 @@ protected slots:
 	void markSemiTone(SemiToneMarkerAction i, bool fromMenu = true);
 
 	void hideMidiClip( lmms::MidiClip* clip );
+	void onMidiClipNotesReset();
 
 	void selectRegionFromPixels( int xStart, int xEnd );
 

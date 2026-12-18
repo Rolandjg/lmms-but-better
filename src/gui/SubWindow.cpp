@@ -29,24 +29,235 @@
 #include "SubWindow.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLayout>
 #include <QMdiArea>
 #include <QMetaMethod>
+#include <QMouseEvent>
 #include <QMoveEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QStyleOption>
 #include <QStyleOptionTitleBar>
 #include <QWindow>
 
 #include "ConfigManager.h"
+#include "DeprecationHelper.h"
+#include "TilingWindowManager.h"
 #include "embed.h"
 
 namespace lmms::gui
 {
+
+namespace
+{
+
+//! How far in from the left, right and bottom edges the window can be grabbed to resize it
+constexpr int EdgeGrabWidth = 5;
+//! The top edge is thinner, so it doesn't crowd the title bar buttons
+constexpr int TopEdgeGrabWidth = 3;
+//! How far along an edge from a corner a grab resizes both directions
+constexpr int CornerGrabLength = 14;
+
+Qt::CursorShape cursorForEdges(Qt::Edges edges)
+{
+	const bool left = edges & Qt::LeftEdge, right = edges & Qt::RightEdge;
+	const bool top = edges & Qt::TopEdge, bottom = edges & Qt::BottomEdge;
+	if ((left && top) || (right && bottom)) { return Qt::SizeFDiagCursor; }
+	if ((right && top) || (left && bottom)) { return Qt::SizeBDiagCursor; }
+	if (left || right) { return Qt::SizeHorCursor; }
+	return Qt::SizeVerCursor;
+}
+
+} // namespace
+
+
+
+
+class SubWindow::EdgeResizeFilter : public QObject
+{
+public:
+	using QObject::QObject;
+
+	~EdgeResizeFilter() override { clearHover(); }
+
+	bool eventFilter(QObject* watched, QEvent* event) override
+	{
+		switch (event->type())
+		{
+			case QEvent::MouseMove:
+			case QEvent::MouseButtonPress:
+			case QEvent::MouseButtonRelease:
+			case QEvent::MouseButtonDblClick:
+				return mouseEvent(watched, static_cast<QMouseEvent*>(event));
+			case QEvent::Leave:
+				if (watched == m_hovered) { clearHover(); }
+				return false;
+			default:
+				return false;
+		}
+	}
+
+private:
+	bool mouseEvent(QObject* watched, QMouseEvent* me)
+	{
+		const QPoint globalPos = globalPosition(me);
+
+		if (m_resizing)
+		{
+			switch (me->type())
+			{
+				case QEvent::MouseMove:
+					applyResize(globalPos);
+					break;
+				case QEvent::MouseButtonRelease:
+					if (me->button() == Qt::LeftButton)
+					{
+						m_resizing = nullptr;
+						// The window may have ended up somewhere the cursor no longer grabs it
+						updateHover(watched, globalPos);
+					}
+					break;
+				default:
+					break;
+			}
+			return true;
+		}
+		if (m_resizeLost)
+		{
+			// The window went away mid-drag: swallow the rest of that drag
+			if (me->type() == QEvent::MouseButtonRelease && me->button() == Qt::LeftButton) { m_resizeLost = false; }
+			return true;
+		}
+
+		// Ignore moves with a button held: some other drag is going on
+		if (me->type() == QEvent::MouseMove && me->buttons() != Qt::NoButton) { return false; }
+
+		auto [window, edges] = updateHover(watched, globalPos);
+		if (!edges) { return false; }
+
+		switch (me->type())
+		{
+			case QEvent::MouseMove:
+				// Keep these from QMdiSubWindow, or it remembers the resize under its own thin frame and starts a
+				// resize on a later press elsewhere
+				return watched == window;
+			case QEvent::MouseButtonPress:
+				if (me->button() != Qt::LeftButton) { return false; }
+				if (window->mdiArea()) { window->mdiArea()->setActiveSubWindow(window); }
+				m_resizing = window;
+				m_edges = edges;
+				m_pressGlobalPos = globalPos;
+				m_startGeometry = window->geometry();
+				return true;
+			case QEvent::MouseButtonDblClick:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	//! Finds the window under the mouse and the edges it would resize, and shows the matching cursor
+	std::pair<SubWindow*, Qt::Edges> updateHover(QObject* watched, const QPoint& globalPos)
+	{
+		SubWindow* window = nullptr;
+		for (auto w = qobject_cast<QWidget*>(watched); w; w = w->parentWidget())
+		{
+			if ((window = qobject_cast<SubWindow*>(w))) { break; }
+			// Don't look past popups, dialogs and detached windows
+			if (w->isWindow()) { break; }
+		}
+
+		Qt::Edges edges;
+		const bool overTitleButton = window && qobject_cast<QPushButton*>(watched)
+			&& static_cast<QWidget*>(watched)->parentWidget() == window;
+		if (window && !overTitleButton && window->canEdgeResize())
+		{
+			edges = window->resizeEdgesAt(window->mapFromGlobal(globalPos));
+		}
+
+		if (!edges)
+		{
+			clearHover();
+			return {window, edges};
+		}
+
+		const auto shape = cursorForEdges(edges);
+		if (!m_overrideActive)
+		{
+			QGuiApplication::setOverrideCursor(shape);
+			m_overrideActive = true;
+		}
+		else if (shape != m_overrideShape)
+		{
+			QGuiApplication::changeOverrideCursor(shape);
+		}
+		m_overrideShape = shape;
+		m_hovered = window;
+		return {window, edges};
+	}
+
+	void clearHover()
+	{
+		if (m_overrideActive && !m_resizing)
+		{
+			QGuiApplication::restoreOverrideCursor();
+			m_overrideActive = false;
+		}
+		m_hovered = nullptr;
+	}
+
+	void applyResize(const QPoint& globalPos)
+	{
+		const auto window = m_resizing.data();
+		if (!window)
+		{
+			m_resizeLost = true;
+			clearHover();
+			return;
+		}
+
+		const QSize minSize = window->minimumSize().isNull() ? window->minimumSizeHint() : window->minimumSize();
+		const QSize maxSize = window->maximumSize();
+		const auto clampWidth = [&](int w) { return std::clamp(w, minSize.width(), std::max(minSize.width(), maxSize.width())); };
+		const auto clampHeight = [&](int h) { return std::clamp(h, minSize.height(), std::max(minSize.height(), maxSize.height())); };
+
+		const QPoint delta = globalPos - m_pressGlobalPos;
+		QRect geometry = m_startGeometry;
+		if (m_edges & Qt::LeftEdge)
+		{
+			geometry.setLeft(m_startGeometry.right() + 1 - clampWidth(m_startGeometry.width() - delta.x()));
+		}
+		else if (m_edges & Qt::RightEdge)
+		{
+			geometry.setWidth(clampWidth(m_startGeometry.width() + delta.x()));
+		}
+		if (m_edges & Qt::TopEdge)
+		{
+			geometry.setTop(m_startGeometry.bottom() + 1 - clampHeight(m_startGeometry.height() - delta.y()));
+		}
+		else if (m_edges & Qt::BottomEdge)
+		{
+			geometry.setHeight(clampHeight(m_startGeometry.height() + delta.y()));
+		}
+
+		if (geometry != window->geometry()) { window->setGeometry(geometry); }
+	}
+
+	QPointer<SubWindow> m_hovered;
+	QPointer<SubWindow> m_resizing;
+	bool m_resizeLost = false;
+	Qt::Edges m_edges;
+	QPoint m_pressGlobalPos;
+	QRect m_startGeometry;
+	bool m_overrideActive = false;
+	Qt::CursorShape m_overrideShape = Qt::ArrowCursor;
+};
+
 
 
 SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
@@ -99,6 +310,72 @@ SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
 	setWindowFlags((this->windowFlags() & ~Qt::WindowMinimizeButtonHint) | Qt::CustomizeWindowHint);
 
 	connect(mdiArea(), &QMdiArea::subWindowActivated, this, &SubWindow::focusChanged);
+
+	// One filter serves every subwindow. It has to see events before the window's children do, since those
+	// swallow the mouse moves (and so the hover cursor) near the window's edges.
+	static const auto edgeResizeFilter = [] {
+		auto filter = new EdgeResizeFilter{qApp};
+		qApp->installEventFilter(filter);
+		return filter;
+	}();
+	Q_UNUSED(edgeResizeFilter)
+}
+
+
+
+
+bool SubWindow::canEdgeResize() const
+{
+	const auto area = mdiArea();
+	if (!area || !isVisible() || isDetached() || isMaximized() || isMinimized() || isShaded()) { return false; }
+	if (windowFlags() & Qt::MSWindowsFixedSizeDialogHint) { return false; }
+
+	// Tiles are resized by the gaps between them instead
+	const auto tiling = area->findChild<TilingWindowManager*>(QString{}, Qt::FindDirectChildrenOnly);
+	if (tiling && tiling->isEnabled()) { return false; }
+
+	return minimumWidth() < maximumWidth() || minimumHeight() < maximumHeight();
+}
+
+
+
+
+Qt::Edges SubWindow::resizeEdgesAt(const QPoint& pos) const
+{
+	if (!rect().contains(pos)) { return {}; }
+
+	const bool left = pos.x() < EdgeGrabWidth;
+	const bool right = pos.x() >= width() - EdgeGrabWidth;
+	const bool top = pos.y() < TopEdgeGrabWidth;
+	const bool bottom = pos.y() >= height() - EdgeGrabWidth;
+
+	Qt::Edges edges;
+	if (left) { edges |= Qt::LeftEdge; }
+	if (right) { edges |= Qt::RightEdge; }
+	if (top) { edges |= Qt::TopEdge; }
+	if (bottom) { edges |= Qt::BottomEdge; }
+
+	// Near a corner, either edge resizes both ways
+	if (left || right)
+	{
+		if (pos.y() < CornerGrabLength) { edges |= Qt::TopEdge; }
+		else if (pos.y() >= height() - CornerGrabLength) { edges |= Qt::BottomEdge; }
+	}
+	if (top || bottom)
+	{
+		if (pos.x() < CornerGrabLength) { edges |= Qt::LeftEdge; }
+		else if (pos.x() >= width() - CornerGrabLength) { edges |= Qt::RightEdge; }
+	}
+
+	// Leave out a direction the window can't be resized in
+	if (minimumWidth() >= maximumWidth()) { edges &= ~(Qt::LeftEdge | Qt::RightEdge); }
+	if (minimumHeight() >= maximumHeight()) { edges &= ~(Qt::TopEdge | Qt::BottomEdge); }
+
+	// Can't grab opposite edges at once (a window narrower than the grab bands)
+	if ((edges & Qt::LeftEdge) && (edges & Qt::RightEdge)) { edges &= ~Qt::LeftEdge; }
+	if ((edges & Qt::TopEdge) && (edges & Qt::BottomEdge)) { edges &= ~Qt::TopEdge; }
+
+	return edges;
 }
 
 

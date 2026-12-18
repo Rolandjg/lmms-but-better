@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Engine.h"
+#include "fft_helpers.h"
 #include "AudioEngine.h"
 #include "AutomatableModel.h"
 #include "fftw3.h"
@@ -311,8 +312,11 @@ void Oscillator::createFFTPlans()
 	// has a large prime factor, so FFTW_MEASURE spends >200ms benchmarking plans at
 	// every startup to save fractions of a millisecond across ~150 total executions.
 	Oscillator::s_specBuf = ( fftwf_complex * ) fftwf_malloc( ( OscillatorConstants::WAVETABLE_LENGTH * 2 + 1 ) * sizeof( fftwf_complex ) );
-	Oscillator::s_fftPlan = fftwf_plan_dft_r2c_1d(OscillatorConstants::WAVETABLE_LENGTH, s_sampleBuffer.data(), s_specBuf, FFTW_ESTIMATE);
-	Oscillator::s_ifftPlan = fftwf_plan_dft_c2r_1d(OscillatorConstants::WAVETABLE_LENGTH, s_specBuf, s_sampleBuffer.data(), FFTW_ESTIMATE);
+	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		Oscillator::s_fftPlan = fftwf_plan_dft_r2c_1d(OscillatorConstants::WAVETABLE_LENGTH, s_sampleBuffer.data(), s_specBuf, FFTW_ESTIMATE);
+		Oscillator::s_ifftPlan = fftwf_plan_dft_c2r_1d(OscillatorConstants::WAVETABLE_LENGTH, s_specBuf, s_sampleBuffer.data(), FFTW_ESTIMATE);
+	}
 	// initialize s_specBuf content to zero, since the values are used in a condition inside generateFromFFT()
 	for (int i = 0; i < OscillatorConstants::WAVETABLE_LENGTH * 2 + 1; i++)
 	{
@@ -329,15 +333,18 @@ void Oscillator::destroyFFTPlans()
 		s_initFuture.wait();
 		s_initFuture = std::future<void>{};
 	}
-	if (s_fftPlan)
 	{
-		fftwf_destroy_plan(s_fftPlan);
-		s_fftPlan = nullptr;
-	}
-	if (s_ifftPlan)
-	{
-		fftwf_destroy_plan(s_ifftPlan);
-		s_ifftPlan = nullptr;
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		if (s_fftPlan)
+		{
+			fftwf_destroy_plan(s_fftPlan);
+			s_fftPlan = nullptr;
+		}
+		if (s_ifftPlan)
+		{
+			fftwf_destroy_plan(s_ifftPlan);
+			s_ifftPlan = nullptr;
+		}
 	}
 	if (s_specBuf)
 	{

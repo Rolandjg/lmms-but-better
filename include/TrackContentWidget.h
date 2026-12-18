@@ -36,6 +36,7 @@ class QMimeData;  // IWYU pragma: keep
 namespace lmms
 {
 
+class Clip;
 class Track;
 
 namespace gui
@@ -88,6 +89,9 @@ public:
 	//!
 	//! @param clipv The ClipView to remove.
 	void removeClipView(ClipView* clipv);
+
+	//! @brief Returns whether a ClipView already exists for @p clip.
+	bool hasClipView(const Clip* clip) const;
 
 	void removeClipView( int clipNum )
 	{

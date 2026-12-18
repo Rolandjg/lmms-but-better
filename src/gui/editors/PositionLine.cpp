@@ -101,7 +101,7 @@ void PositionLine::zoomChange(float zoom)
 {
 	int playHeadPos = x() + width() - 1;
 
-	resize(std::max(8.0 * zoom, 1.0), height());
+	resize(static_cast<int>(std::clamp(8.0 * zoom, 1.0, 32.0)), height());
 	move(playHeadPos - width() + 1, y());
 
 	update();

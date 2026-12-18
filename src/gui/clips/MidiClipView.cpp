@@ -35,6 +35,7 @@
 #include "BounceToAudio.h"
 #include "TrackQuickActions.h"
 #include <QPainter>
+#include <QPaintEvent>
 #include <set>
 
 #include "AutomationEditor.h"
@@ -114,9 +115,19 @@ int MidiClipView::beatStepAt(const QPoint& pos) const
 
 void MidiClipView::update()
 {
+	if (!m_clip) { return; }
 	setToolTip(m_clip->name());
 
 	ClipView::update();
+}
+
+
+
+
+void MidiClipView::onClipDestroyed()
+{
+	m_clip = nullptr;
+	ClipView::onClipDestroyed();
 }
 
 
@@ -483,6 +494,7 @@ void MidiClipView::bulkClearNotesOutOfBounds(QVector<ClipView*> clipvs)
 
 void MidiClipView::mousePressEvent( QMouseEvent * _me )
 {
+	if (!m_clip) { return; }
 	const auto pos = position(_me);
 
 	bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
@@ -526,6 +538,7 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 
 void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 {
+	if (!m_clip) { return; }
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
 
 	if( _me->button() != Qt::LeftButton )
@@ -544,6 +557,7 @@ void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 
 void MidiClipView::wheelEvent(QWheelEvent * we)
 {
+	if (!m_clip) { we->ignore(); return; }
 	const auto pos = we->position().toPoint();
 	const bool displayPattern = fixedClips() || pixelsPerBar() >= 96;
 	const int step = m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern
@@ -594,11 +608,15 @@ static int computeNoteRange(int minKey, int maxKey)
 	return (maxKey - minKey) + 1;
 }
 
-void MidiClipView::paintEvent( QPaintEvent * )
+void MidiClipView::paintEvent( QPaintEvent * pe )
 {
+	if (!m_clip) { return; }
 	QPainter painter( this );
 
-	if( !needsUpdate() )
+	constexpr int MaxCachedClipWidth = 4096;
+	const bool useCache = width() <= MaxCachedClipWidth;
+
+	if (useCache && !needsUpdate() && !m_paintPixmap.isNull() && m_paintPixmap.size() == size())
 	{
 		painter.drawPixmap( 0, 0, m_paintPixmap );
 		return;
@@ -606,12 +624,21 @@ void MidiClipView::paintEvent( QPaintEvent * )
 
 	setNeedsUpdate( false );
 
-	if (m_paintPixmap.isNull() || m_paintPixmap.size() != size())
+	QPainter cachePainter;
+	if (useCache)
 	{
-		m_paintPixmap = QPixmap(size());
+		if (m_paintPixmap.isNull() || m_paintPixmap.size() != size())
+		{
+			m_paintPixmap = QPixmap(size());
+		}
+		cachePainter.begin(&m_paintPixmap);
+	}
+	else if (!m_paintPixmap.isNull())
+	{
+		m_paintPixmap = QPixmap();
 	}
 
-	QPainter p( &m_paintPixmap );
+	QPainter& p = useCache ? cachePainter : painter;
 
 	QColor c;
 	bool const muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
@@ -634,18 +661,26 @@ void MidiClipView::paintEvent( QPaintEvent * )
 	lingrad.setColorAt( beatClip ? 0 : 1, c.darker( 300 ) );
 	lingrad.setColorAt( beatClip ? 1 : 0, c );
 
-	beginClipPaint(p, m_paintPixmap, rect());
-
-	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
-	p.fillRect( rect(), QColor( 0, 0, 0 ) );
-
-	if( gradient() )
+	if (useCache)
 	{
-		p.fillRect( rect(), lingrad );
+		beginClipPaint(p, m_paintPixmap, rect());
 	}
 	else
 	{
-		p.fillRect( rect(), c );
+		p.setClipRect(pe->rect().intersected(rect()));
+	}
+
+	const QRect fillArea = useCache ? rect() : pe->rect().intersected(rect());
+	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
+	p.fillRect(fillArea, QColor( 0, 0, 0 ));
+
+	if( gradient() )
+	{
+		p.fillRect(fillArea, lingrad);
+	}
+	else
+	{
+		p.fillRect(fillArea, c);
 	}
 
 	// Check whether we will paint a text box and compute its potential height
@@ -915,7 +950,11 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		p.drawLine(m_markerPos, rect().bottom(), m_markerPos, rect().top());
 	}
 
-	painter.drawPixmap( 0, 0, m_paintPixmap );
+	if (useCache)
+	{
+		cachePainter.end();
+		painter.drawPixmap( 0, 0, m_paintPixmap );
+	}
 }
 
 

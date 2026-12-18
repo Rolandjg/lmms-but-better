@@ -161,10 +161,10 @@ bool MidiExport::tryExport(const TrackContainer::TrackList& tracks,
 	const TrackContainer::TrackList& patternStoreTracks,
 	int tempo, int masterPitch, const std::filesystem::path& filePath)
 {
-	// Count number of instrument (and PatternStore) tracks
-	const auto numTracks = std::ranges::count_if(tracks, [](const Track* t) {
-		return t->type() == Track::Type::Instrument;
-	}) + patternStoreTracks.size();
+	// Count number of instrument tracks across Song and PatternStore
+	const auto isInstrument = [](const Track* t) { return t && t->type() == Track::Type::Instrument; };
+	const auto numTracks = std::ranges::count_if(tracks, isInstrument)
+		+ std::ranges::count_if(patternStoreTracks, isInstrument);
 
 	// Write header info
 	auto file = MidiFile(filePath, numTracks);
@@ -185,11 +185,14 @@ bool MidiExport::tryExport(const TrackContainer::TrackList& tracks,
 		}
 	}
 
-	// Iterate through PatternStore tracks
+	// Iterate through PatternStore tracks (skip non-instrument tracks such as SampleTrack)
 	for (Track* track : patternStoreTracks)
 	{
 		assert(track != nullptr);
-		processTrack(*track, file.m_tracks[trackIdx++], tempo, masterPitch, true);
+		if (track->type() == Track::Type::Instrument)
+		{
+			processTrack(*track, file.m_tracks[trackIdx++], tempo, masterPitch, true);
+		}
 	}
 
 	// Write all buffered data to stream
@@ -210,7 +213,7 @@ void MidiExport::processTrack(Track& track, MidiFile::Track& midiTrack,
 	// Note that this only works decently if the current bank is a GM 1~128 one
 	// (which would be needed as the default either way for successful import).
 	// Pattern tracks are always bank 128 (see MidiImport), patch 0.
-	auto patch = instTrack.instrument()->midiPatch().value_or(MidiPatch{});
+	auto patch = (instTrack.instrument() ? instTrack.instrument()->midiPatch() : std::nullopt).value_or(MidiPatch{});
 	if (patch.bank == 128)
 	{
 		// Drum track, so set its channel to 10

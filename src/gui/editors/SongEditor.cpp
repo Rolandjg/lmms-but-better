@@ -157,13 +157,14 @@ namespace
 {
 
 constexpr int MIN_PIXELS_PER_BAR = 4;
-constexpr int MAX_PIXELS_PER_BAR = 400;
-constexpr int ZOOM_STEPS = 200;
+constexpr int MAX_PIXELS_PER_BAR = 32768;
+//! Keeps the legacy [0..200] slider positions aligned with [4..400] px/bar while extending smoothly up to MAX_PIXELS_PER_BAR
+constexpr int ZOOM_STEPS = 390;
 //! As far as a notch of the mouse wheel zooms
-constexpr int ZOOM_KEY_STEP = 5;
+constexpr int ZOOM_KEY_STEP = 10;
 
 constexpr std::array SNAP_SIZES{8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f};
-constexpr std::array PROPORTIONAL_SNAP_SIZES{64.f, 32.f, 16.f, 8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f, 1/32.f, 1/64.f};
+constexpr std::array PROPORTIONAL_SNAP_SIZES{64.f, 32.f, 16.f, 8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f, 1/32.f, 1/64.f, 1/192.f};
 
 }
 
@@ -549,7 +550,8 @@ void SongEditor::updateRubberband()
 		}
 
 		//take care of the scrollbar position
-		int hs = (m_leftRightScroll->value() - m_scrollPos.x()) * pixelsPerBar() / TimePos::ticksPerBar();
+		const int hs = static_cast<int>(std::llround(
+			static_cast<double>(m_leftRightScroll->value() - m_scrollPos.x()) * pixelsPerBar() / TimePos::ticksPerBar()));
 		int vs = contentWidget()->verticalScrollBar()->value() - m_scrollPos.y();
 
 		//the adjusted origin point
@@ -686,8 +688,29 @@ void SongEditor::keyPressEvent( QKeyEvent * ke )
 
 void SongEditor::adjustLeftRightScoll(int value)
 {
-	m_leftRightScroll->setValue(m_leftRightScroll->value()
-						- value * DEFAULT_PIXELS_PER_BAR / pixelsPerBar());
+	if (value == 0) { return; }
+	const double deltaTicks = -static_cast<double>(value) * DEFAULT_PIXELS_PER_BAR / pixelsPerBar();
+	if ((deltaTicks > 0.0 && m_horizontalScrollRemainder < 0.0)
+		|| (deltaTicks < 0.0 && m_horizontalScrollRemainder > 0.0))
+	{
+		m_horizontalScrollRemainder = 0.0;
+	}
+	m_horizontalScrollRemainder += deltaTicks;
+	int wholeTicks = static_cast<int>(std::trunc(m_horizontalScrollRemainder));
+	if (wholeTicks == 0 && std::abs(value) >= WheelAccumulator::DefaultUnitsPerStep)
+	{
+		// Ensure a full mouse wheel notch always nudges at least 1 tick even at extreme zoom
+		wholeTicks = deltaTicks > 0.0 ? 1 : -1;
+		m_horizontalScrollRemainder = 0.0;
+	}
+	else
+	{
+		m_horizontalScrollRemainder -= wholeTicks;
+	}
+	if (wholeTicks != 0)
+	{
+		m_leftRightScroll->setValue(m_leftRightScroll->value() + wholeTicks);
+	}
 }
 
 
@@ -701,17 +724,17 @@ void SongEditor::wheelEvent( QWheelEvent * we )
 		const int steps = m_wheelSteps.steps(we, we->angleDelta().y() + we->angleDelta().x());
 		if (steps == 0) { return; }
 
-		int x = posX - m_trackHeadWidth;
+		const int x = posX - m_trackHeadWidth;
 		// tick based on the mouse x-position where the scroll wheel was used
-		int tick = x / pixelsPerBar() * TimePos::ticksPerBar();
+		const double tick = static_cast<double>(x) / pixelsPerBar() * TimePos::ticksPerBar();
 
 		// move zoom slider (pixelsPerBar will change automatically)
-		int step = we->modifiers() & Qt::ShiftModifier ? 1 : 5;
+		const int step = (we->modifiers() & Qt::ShiftModifier) ? 2 : ZOOM_KEY_STEP;
 		m_zoomingModel->incValue(step * steps);
 
 		// scroll to zooming around cursor's tick
-		int newTick = static_cast<int>(x / pixelsPerBar() * TimePos::ticksPerBar());
-		m_leftRightScroll->setValue(m_leftRightScroll->value() + tick - newTick);
+		const double newTick = static_cast<double>(x) / pixelsPerBar() * TimePos::ticksPerBar();
+		m_leftRightScroll->setValue(m_leftRightScroll->value() + static_cast<int>(std::lround(tick - newTick)));
 
 		// update timeline
 		m_timeLine->setPixelsPerBar(pixelsPerBar());
@@ -1006,6 +1029,11 @@ void SongEditor::zoomingChanged()
 {
 	int ppb = calculatePixelsPerBar();
 	setPixelsPerBar(ppb);
+
+	const int visibleWidth = std::max(1, width() - m_trackHeadWidth);
+	const int visibleTicks = std::max(1, static_cast<int>(std::lround(
+		static_cast<double>(visibleWidth) * TimePos::ticksPerBar() / ppb)));
+	m_leftRightScroll->setPageStep(visibleTicks);
 
 	m_timeLine->setPixelsPerBar(ppb);
 	realignTracks();

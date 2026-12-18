@@ -355,9 +355,8 @@ Effect::ProcessStatus GranularPitchShifterEffect::processImpl(SampleFrame* buf, 
 	c.m_outPeakR = peak.right();
 	c.m_liveSerial.fetch_add(1, std::memory_order_relaxed);
 
-	if (m_sampleRateNeedsUpdate)
+	if (m_sampleRateNeedsUpdate.exchange(false, std::memory_order_acquire))
 	{
-		m_sampleRateNeedsUpdate = false;
 		changeSampleRate();
 	}
 

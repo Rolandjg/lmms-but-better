@@ -111,14 +111,14 @@ ClipView::ClipView( Clip * clip,
 	connect(getGUI()->songEditor()->m_editor, &SongEditor::pixelsPerBarChanged, this, &ClipView::updateLength);
 	connect( m_clip, SIGNAL(positionChanged()),
 			this, SLOT(updatePosition()));
-	connect( m_clip, SIGNAL(destroyedClip()), this, SLOT(close()));
+	connect( m_clip, SIGNAL(destroyedClip()), this, SLOT(onClipDestroyed()));
 	setModel( m_clip );
 	connect(m_clip, SIGNAL(colorChanged()), this, SLOT(update()));
 
 	connect(m_trackView->getTrack(), &Track::colorChanged, this, [this]
 	{
 		// redraw if clip uses track color
-		if (!m_clip->color().has_value()) { update(); }
+		if (m_clip && !m_clip->color().has_value()) { update(); }
 	});
 
 	m_trackView->getTrackContentWidget()->addClipView( this );
@@ -153,6 +153,7 @@ void ClipView::restoreClipJournalling()
 
 void ClipView::update()
 {
+	if (!m_clip) { return; }
 	if( fixedClips() )
 	{
 		updateLength();
@@ -180,24 +181,60 @@ bool ClipView::close()
 
 
 
+void ClipView::onClipDestroyed()
+{
+	m_journallingSuspended = false;
+	m_action = Action::None;
+	delete m_hint;
+	m_hint = nullptr;
+	if (s_textFloat)
+	{
+		s_textFloat->hide();
+	}
+	m_clip = nullptr;
+
+	if (m_trackView && m_trackView->getTrack())
+	{
+		m_trackView->getTrack()->disconnect(this);
+	}
+	if (auto* gui = getGUI())
+	{
+		gui->disconnect(this);
+		if (gui->songEditor() && gui->songEditor()->m_editor)
+		{
+			gui->songEditor()->m_editor->disconnect(this);
+		}
+	}
+
+	hide();
+	setEnabled(false);
+	close();
+}
+
+
+
+
 void ClipView::remove()
 {
+	Clip* clip = m_clip;
+	if (!clip) { return; }
+
 	m_trackView->getTrack()->addJournalCheckPoint();
 
-	// delete ourself
-	close();
+	// detach and delete ourself before scheduling clip deletion
+	onClipDestroyed();
 
-	if (m_clip->getTrack())
+	if (clip->getTrack())
 	{
 		auto guard = Engine::audioEngine()->requestChangesGuard();
-		m_clip->getTrack()->removeClip(m_clip);
+		clip->getTrack()->removeClip(clip);
 	}
 
 	// TODO: Clip::~Clip should not be responsible for removing the Clip from the Track.
 	// One would expect that a call to Track::removeClip would already do that for you, as well
 	// as actually deleting the Clip with the deleteLater function. That being said, it shouldn't
 	// be possible to make a Clip without a Track (i.e., Clip::getTrack is never nullptr).
-	m_clip->deleteLater();
+	clip->deleteLater();
 
 	m_trackView->update();
 }
@@ -207,6 +244,7 @@ void ClipView::remove()
 
 void ClipView::updateLength()
 {
+	if (!m_clip) { return; }
 	if( fixedClips() )
 	{
 		setFixedWidth( parentWidget()->width() );
@@ -215,7 +253,9 @@ void ClipView::updateLength()
 	{
 		// this std::max function is needed for clips that do not start or end on the beat, otherwise, they "disappear" when zooming to min 
 		// 3 is the minimum width needed to make a clip visible
-		setFixedWidth(std::max(static_cast<int>(m_clip->length() * pixelsPerBar() / TimePos::ticksPerBar() + 1), 3));
+		const auto rawWidth = static_cast<qint64>(std::llround(
+			static_cast<double>(m_clip->length().getTicks()) * pixelsPerBar() / TimePos::ticksPerBar())) + 1;
+		setFixedWidth(static_cast<int>(std::clamp<qint64>(rawWidth, 3, QWIDGETSIZE_MAX)));
 	}
 	m_trackView->trackContainerView()->update();
 }
@@ -225,6 +265,7 @@ void ClipView::updateLength()
 
 void ClipView::updatePosition()
 {
+	if (!m_clip) { return; }
 	m_trackView->getTrackContentWidget()->changePosition();
 	// moving a Clip can result in change of song-length etc.,
 	// therefore we update the track-container
@@ -285,7 +326,8 @@ void ClipView::setColor(const std::optional<QColor>& color)
 
 int ClipView::resizeGripWidth() const
 {
-	const int clipWidth = m_clip->length() * pixelsPerBar() / TimePos::ticksPerBar();
+	if (!m_clip) { return 1; }
+	const double clipWidth = static_cast<double>(m_clip->length().getTicks()) * pixelsPerBar() / TimePos::ticksPerBar();
 	return std::clamp(static_cast<int>(std::round(RESIZE_GRIP_MAX_WIDTH_FRACTION * clipWidth)), 1, RESIZE_GRIP_WIDTH);
 }
 
@@ -293,6 +335,7 @@ int ClipView::resizeGripWidth() const
 
 void ClipView::dragEnterEvent( QDragEnterEvent * dee )
 {
+	if (!m_clip) { dee->ignore(); return; }
 	if (SongEditor::abletonStyleAutomationEnabled()
 		&& !fixedClips()
 		&& m_clip->getTrack() && m_clip->getTrack()->supportsInlineAutomation()
@@ -320,6 +363,7 @@ void ClipView::dragEnterEvent( QDragEnterEvent * dee )
 
 void ClipView::dropEvent( QDropEvent * de )
 {
+	if (!m_clip) { return; }
 	if (handleInlineAutomationDrop(m_trackView, de))
 	{
 		return;
@@ -377,6 +421,7 @@ void ClipView::dropEvent( QDropEvent * de )
 
 void ClipView::updateCursor(QMouseEvent * me)
 {
+	if (!m_clip) { return; }
 	const auto posX = position(me).x();
 
 	// If we are at the edges, use the resize cursor
@@ -506,6 +551,7 @@ void ClipView::paintClipFrame(QPainter& p, const QRect& body, const QColor& colo
 
 void ClipView::mousePressEvent( QMouseEvent * me )
 {
+	if (!m_clip) { return; }
 	// Ensure any previous gesture whose mouseReleaseEvent was lost does not leave journalling disabled
 	restoreClipJournalling();
 
@@ -669,6 +715,7 @@ void ClipView::mousePressEvent( QMouseEvent * me )
 
 void ClipView::mouseMoveEvent( QMouseEvent * me )
 {
+	if (!m_clip) { return; }
 	if( m_action == Action::CopySelection || m_action == Action::ToggleSelected )
 	{
 		if( mouseMovedDistance( me, 2 ) == true )
@@ -701,7 +748,7 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 			DataFile dataFile = createClipDataFiles( clipViews );
 
 			// TODO -- thumbnail for all selected
-			QPixmap thumbnail = grab().scaled(
+			QPixmap thumbnail = grab(QRect(0, 0, std::min(width(), 512), height())).scaled(
 				128, 128,
 				Qt::KeepAspectRatio,
 				Qt::SmoothTransformation );
@@ -742,23 +789,24 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 		QVector<Clip *> clips; // List of selected clips
 		int leftmost = 0; // Leftmost clip's offset from grabbed clip
 		// Populate clips, find leftmost
+		QVector<TimePos> clipOffsets;
 		for( QVector<selectableObject *>::iterator it = so.begin();
 							it != so.end(); ++it )
 		{
 			auto clipv = dynamic_cast<ClipView*>(*it);
-			if( clipv == nullptr ) { continue; }
-			clips.push_back( clipv->m_clip );
+			if( clipv == nullptr || !clipv->m_clip ) { continue; }
 			int index = std::distance( so.begin(), it );
+			if (index >= m_initialOffsets.size()) { continue; }
+			clips.push_back( clipv->m_clip );
+			clipOffsets.push_back( m_initialOffsets[index] );
 			leftmost = std::min(leftmost, m_initialOffsets[index].getTicks());
 		}
 		// Make sure the leftmost clip doesn't get moved to a negative position
 		if ( newPos.getTicks() + leftmost < 0 ) { newPos = -leftmost; }
 
-		for( QVector<Clip *>::iterator it = clips.begin();
-							it != clips.end(); ++it )
+		for( int i = 0; i < clips.size(); ++i )
 		{
-			int index = std::distance( clips.begin(), it );
-			( *it )->movePosition( newPos + m_initialOffsets[index] );
+			clips[i]->movePosition( newPos + clipOffsets[i] );
 		}
 	}
 	else if( m_action == Action::Resize || m_action == Action::ResizeLeft )
@@ -891,6 +939,14 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 
 void ClipView::mouseReleaseEvent( QMouseEvent * me )
 {
+	if (!m_clip)
+	{
+		m_action = Action::None;
+		delete m_hint;
+		m_hint = nullptr;
+		if (s_textFloat) { s_textFloat->hide(); }
+		return;
+	}
 	// If the Action::CopySelection was chosen as the action due to mouse movement,
 	// it will have been cleared.  At this point Toggle is the desired action.
 	// An active StringPairDrag will prevent this method from being called,
@@ -929,6 +985,7 @@ void ClipView::mouseReleaseEvent( QMouseEvent * me )
 
 void ClipView::contextMenuEvent( QContextMenuEvent * cme )
 {
+	if (!m_clip) { return; }
 	QVector<ClipView*> selectedClips = getClickedClips();
 
 	// Depending on whether we right-clicked a selection or an individual Clip we will have

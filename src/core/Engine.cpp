@@ -49,9 +49,9 @@ PatternStore * Engine::s_patternStore = nullptr;
 Song * Engine::s_song = nullptr;
 ProjectJournal * Engine::s_projectJournal = nullptr;
 #ifdef LMMS_HAVE_LV2
-Lv2Manager * Engine::s_lv2Manager = nullptr;
+std::atomic<Lv2Manager*> Engine::s_lv2Manager{nullptr};
 #endif
-Ladspa2LMMS * Engine::s_ladspaManager = nullptr;
+std::atomic<Ladspa2LMMS*> Engine::s_ladspaManager{nullptr};
 void* Engine::s_dndPluginKey = nullptr;
 
 namespace
@@ -63,29 +63,34 @@ std::mutex s_pluginManagerMutex;
 #ifdef LMMS_HAVE_LV2
 Lv2Manager* Engine::getLv2Manager()
 {
-	if (s_lv2Manager != nullptr) { return s_lv2Manager; }
+	if (auto* mgr = s_lv2Manager.load(std::memory_order_acquire)) { return mgr; }
 	if (!s_engineInitialized.load(std::memory_order_acquire)) { return nullptr; }
 	std::lock_guard<std::mutex> lock(s_pluginManagerMutex);
-	if (s_lv2Manager == nullptr && s_engineInitialized.load(std::memory_order_relaxed))
+	if (auto* mgr = s_lv2Manager.load(std::memory_order_relaxed)) { return mgr; }
+	if (s_engineInitialized.load(std::memory_order_relaxed))
 	{
 		auto* mgr = new Lv2Manager;
 		mgr->initPlugins();
-		s_lv2Manager = mgr;
+		s_lv2Manager.store(mgr, std::memory_order_release);
+		return mgr;
 	}
-	return s_lv2Manager;
+	return nullptr;
 }
 #endif
 
 Ladspa2LMMS* Engine::getLADSPAManager()
 {
-	if (s_ladspaManager != nullptr) { return s_ladspaManager; }
+	if (auto* mgr = s_ladspaManager.load(std::memory_order_acquire)) { return mgr; }
 	if (!s_engineInitialized.load(std::memory_order_acquire)) { return nullptr; }
 	std::lock_guard<std::mutex> lock(s_pluginManagerMutex);
-	if (s_ladspaManager == nullptr && s_engineInitialized.load(std::memory_order_relaxed))
+	if (auto* mgr = s_ladspaManager.load(std::memory_order_relaxed)) { return mgr; }
+	if (s_engineInitialized.load(std::memory_order_relaxed))
 	{
-		s_ladspaManager = new Ladspa2LMMS;
+		auto* mgr = new Ladspa2LMMS;
+		s_ladspaManager.store(mgr, std::memory_order_release);
+		return mgr;
 	}
-	return s_ladspaManager;
+	return nullptr;
 }
 
 
@@ -139,10 +144,13 @@ void Engine::destroy()
 	deleteHelper( &s_mixer );
 	deleteHelper( &s_audioEngine );
 
+	{
+		std::lock_guard<std::mutex> lock(s_pluginManagerMutex);
 #ifdef LMMS_HAVE_LV2
-	deleteHelper( &s_lv2Manager );
+		delete s_lv2Manager.exchange(nullptr, std::memory_order_acq_rel);
 #endif
-	deleteHelper( &s_ladspaManager );
+		delete s_ladspaManager.exchange(nullptr, std::memory_order_acq_rel);
+	}
 
 	//delete ConfigManager::inst();
 	deleteHelper( &s_projectJournal );

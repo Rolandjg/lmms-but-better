@@ -32,6 +32,7 @@
 #include <QDomElement>
 #include <QVariant>
 
+#include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "AutomationTrack.h"
 #include "ConfigManager.h"
@@ -46,6 +47,19 @@
 
 namespace lmms
 {
+
+namespace
+{
+
+//! Blocks audio processing while the model changes. A no-op once the audio engine is gone,
+//! which happens during Engine::destroy() before the song and its tracks are deleted.
+AudioEngine::RequestChangesGuard changesGuard()
+{
+	auto* audioEngine = Engine::audioEngine();
+	return audioEngine ? audioEngine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
+}
+
+} // namespace
 
 Track::Track(Type type, TrackContainer* tc)
 	: Model(tc)
@@ -77,7 +91,7 @@ Track::~Track()
 
 	if (m_inlineAutomationTrack)
 	{
-		auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto guard = changesGuard();
 		m_activeInlineAutomation = nullptr;
 		delete m_inlineAutomationTrack;
 		m_inlineAutomationTrack = nullptr;
@@ -262,7 +276,7 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	}
 
 	{
-		auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto guard = changesGuard();
 		deleteClips();
 		clearInlineAutomations();
 	}
@@ -328,7 +342,10 @@ void Track::loadSettings(const QDomElement& element)
 
 Clip * Track::addClip( Clip * clip )
 {
-	m_clips.push_back( clip );
+	{
+		auto guard = changesGuard();
+		m_clips.push_back( clip );
+	}
 
 	emit clipAdded( clip );
 
@@ -340,10 +357,18 @@ Clip * Track::addClip( Clip * clip )
 
 void Track::removeClip( Clip * clip )
 {
-	clipVector::iterator it = std::find( m_clips.begin(), m_clips.end(), clip );
-	if( it != m_clips.end() )
+	bool removed = false;
 	{
-		m_clips.erase( it );
+		auto guard = changesGuard();
+		clipVector::iterator it = std::find( m_clips.begin(), m_clips.end(), clip );
+		if( it != m_clips.end() )
+		{
+			m_clips.erase( it );
+			removed = true;
+		}
+	}
+	if( removed )
+	{
 		if( Engine::getSong() )
 		{
 			Engine::getSong()->updateLength();
@@ -694,7 +719,7 @@ AutomationClip* Track::ensureInlineAutomation(AutomatableModel* model)
 
 	AutomationClip* clip = nullptr;
 	{
-		auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto guard = changesGuard();
 		if (!m_inlineAutomationTrack)
 		{
 			m_inlineAutomationTrack = new AutomationTrack(m_trackContainer, true);
@@ -727,7 +752,7 @@ void Track::removeInlineAutomation(AutomationClip* clip)
 
 	const bool wasActive = (m_activeInlineAutomation == clip);
 	{
-		auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto guard = changesGuard();
 		if (wasActive)
 		{
 			m_activeInlineAutomation = nullptr;
@@ -758,7 +783,7 @@ void Track::clearInlineAutomations()
 	if (!m_inlineAutomationTrack) { return; }
 	const bool hadAny = !m_inlineAutomationTrack->getClips().empty();
 	{
-		auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto guard = changesGuard();
 		m_activeInlineAutomation = nullptr;
 		m_inlineAutomationTrack->deleteClips();
 	}
@@ -830,7 +855,7 @@ void Track::loadInlineAutomations(const QDomElement& element)
 	if (!supportsInlineAutomation()) { return; }
 
 	{
-		auto guard = Engine::audioEngine()->requestChangesGuard();
+		auto guard = changesGuard();
 		if (!m_inlineAutomationTrack)
 		{
 			m_inlineAutomationTrack = new AutomationTrack(m_trackContainer, true);

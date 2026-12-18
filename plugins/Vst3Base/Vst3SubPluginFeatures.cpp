@@ -42,7 +42,7 @@ Vst3SubPluginFeatures::Vst3SubPluginFeatures(Plugin::Type type) :
 
 
 
-static const vst3::Vst3ClassInfo* findClass(
+static std::optional<vst3::Vst3ClassInfo> findClass(
 	const Plugin::Descriptor::SubPluginFeatures::Key& k)
 {
 	return Vst3Manager::instance()->findByUid(
@@ -54,7 +54,7 @@ static const vst3::Vst3ClassInfo* findClass(
 
 void Vst3SubPluginFeatures::fillDescriptionWidget(QWidget* parent, const Key* key) const
 {
-	const auto* info = findClass(*key);
+	const auto info = findClass(*key);
 	if (!info) { return; }
 
 	(new QLabel(parent))->setText("<b>" + info->name + "</b>"
@@ -75,7 +75,7 @@ void Vst3SubPluginFeatures::fillDescriptionWidget(QWidget* parent, const Key* ke
 
 QString Vst3SubPluginFeatures::displayName(const Key& k) const
 {
-	const auto* info = findClass(k);
+	const auto info = findClass(k);
 	return info ? info->name : k.name;
 }
 
@@ -88,7 +88,7 @@ QString Vst3SubPluginFeatures::description(const Key& k) const
 	{
 		return QObject::tr("Empty VST3 host - load any VST3 plugin from a file of your choice");
 	}
-	const auto* info = findClass(k);
+	const auto info = findClass(k);
 	if (!info) { return QObject::tr("VST3 plugin not found"); }
 	QString result = info->name;
 	if (!info->vendor.isEmpty()) { result += " " + QObject::tr("by %1").arg(info->vendor); }

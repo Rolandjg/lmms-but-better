@@ -189,19 +189,14 @@ void TrackView::dragEnterEvent( QDragEnterEvent * dee )
 	{
 		return;
 	}
-	StringPairDrag::processDragEnterEvent( dee, "track_" +
-					QString::number( static_cast<int>(m_track->type()) ) );
+	dee->ignore();
 }
 
 
 
 
-void TrackView::dropEvent( QDropEvent * de )
+bool TrackView::handleTrackReplaceDrop(QDropEvent* de, bool /*droppedOnLabel*/)
 {
-	if (handleInlineAutomationDrop(this, de))
-	{
-		return;
-	}
 	QString type = StringPairDrag::decodeKey( de );
 	QString value = StringPairDrag::decodeValue( de );
 	if( type == ( "track_" + QString::number( static_cast<int>(m_track->type()) ) ) )
@@ -213,7 +208,21 @@ void TrackView::dropEvent( QDropEvent * de )
 		m_track->restoreState( dataFile.content().firstChild().toElement() );
 		Engine::audioEngine()->doneChangeInModel();
 		de->accept();
+		return true;
 	}
+	return false;
+}
+
+
+
+
+void TrackView::dropEvent( QDropEvent * de )
+{
+	if (handleInlineAutomationDrop(this, de))
+	{
+		return;
+	}
+	handleTrackReplaceDrop(de, false);
 }
 
 
@@ -378,6 +387,14 @@ void TrackView::paintEvent( QPaintEvent * pe )
 
 void TrackView::createClipView( Clip * clip )
 {
+	// clipAdded() is delivered via QueuedConnection, so clip may have been deleted
+	// or replaced at the same memory address before this slot runs. Verify
+	// membership in m_track and avoid creating duplicate views for the same clip.
+	if (!m_track || !clip) { return; }
+	const auto& clips = m_track->getClips();
+	if (std::find(clips.begin(), clips.end(), clip) == clips.end()) { return; }
+	if (m_trackContentWidget.hasClipView(clip)) { return; }
+
 	ClipView * tv = clip->createView( this );
 	if( clip->getSelectViewOnCreate() == true )
 	{

@@ -38,6 +38,7 @@
 #include "ComboBox.h"
 #include "DeprecationHelper.h"
 #include "Engine.h"
+#include "fft_helpers.h"
 #include "FontHelper.h"
 #include "FormantDsp.h"
 #include "FormantShifterControls.h"
@@ -256,7 +257,10 @@ FormantDisplay::FormantDisplay(FormantShifterControls* controls, QWidget* parent
 
 	m_fftIn = static_cast<float*>(fftwf_malloc(sizeof(float) * AnalysisSize));
 	m_fftOut = fftwf_malloc(sizeof(fftwf_complex) * (AnalysisSize / 2 + 1));
-	m_plan = fftwf_plan_dft_r2c_1d(AnalysisSize, m_fftIn, static_cast<fftwf_complex*>(m_fftOut), FFTW_ESTIMATE);
+	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		m_plan = fftwf_plan_dft_r2c_1d(AnalysisSize, m_fftIn, static_cast<fftwf_complex*>(m_fftOut), FFTW_ESTIMATE);
+	}
 
 	for (Model* m : std::initializer_list<Model*>{&controls->m_modeModel, &controls->m_formantModel,
 		&controls->m_voiceModel, &controls->m_vowelModel, &controls->m_resonanceModel, &controls->m_imprintModel})
@@ -276,7 +280,10 @@ FormantDisplay::FormantDisplay(FormantShifterControls* controls, QWidget* parent
 
 FormantDisplay::~FormantDisplay()
 {
-	fftwf_destroy_plan(static_cast<fftwf_plan>(m_plan));
+	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		fftwf_destroy_plan(static_cast<fftwf_plan>(m_plan));
+	}
 	fftwf_free(m_fftIn);
 	fftwf_free(m_fftOut);
 }

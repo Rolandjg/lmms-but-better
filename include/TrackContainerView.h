@@ -25,6 +25,7 @@
 #ifndef LMMS_GUI_TRACK_CONTAINER_VIEW_H
 #define LMMS_GUI_TRACK_CONTAINER_VIEW_H
 
+#include <QPointer>
 #include <QVector>
 #include <QScrollArea>
 #include <QWidget>
@@ -35,6 +36,9 @@
 #include "TimePos.h"
 
 
+class QDragLeaveEvent;
+class QDragMoveEvent;
+class QMimeData;
 class QVBoxLayout;
 
 namespace lmms
@@ -55,6 +59,21 @@ class TrackContainerView : public QWidget, public ModelView,
 {
 	Q_OBJECT
 public:
+	struct DropTarget
+	{
+		enum class Mode
+		{
+			None,
+			Insert,
+			Replace
+		};
+		Mode mode = Mode::None;
+		int insertIndex = -1;
+		QPointer<TrackView> replaceTrackView;
+
+		bool operator==(const DropTarget&) const = default;
+	};
+
 	TrackContainerView( TrackContainer* tc );
 	~TrackContainerView() override;
 
@@ -135,6 +154,9 @@ public:
 
 	RubberBand *rubberBand() const;
 
+	DropTarget dropTarget() const { return m_dropTarget; }
+	bool isDropIndicatorVisible() const;
+
 public slots:
 	void realignTracks();
 	lmms::gui::TrackView * createTrackView( lmms::Track * _t );
@@ -142,6 +164,8 @@ public slots:
 
 	void dropEvent( QDropEvent * _de ) override;
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
+	void dragMoveEvent( QDragMoveEvent * _dme ) override;
+	void dragLeaveEvent( QDragLeaveEvent * _dle ) override;
 
 	///
 	/// \brief stopRubberBand
@@ -151,6 +175,10 @@ public slots:
 
 protected:
 	static const int DEFAULT_PIXELS_PER_BAR = 128;
+
+	DropTarget resolveDropTarget(const QMimeData* mimeData, const QPoint& viewportPos) const;
+	void clearDropIndicator();
+	void placeNewTrackAt(Track* track, int insertIndex);
 
 	TimePos m_currentPosition;
 
@@ -171,6 +199,13 @@ private:
 	} ;
 	friend class TrackContainerView::scrollArea;
 
+	class DropIndicatorOverlay;
+	friend class DropIndicatorOverlay;
+
+	static QString acceptedDragKeys();
+	static void applyDropAction(QDragMoveEvent* event, const DropTarget& target);
+	void updateDropIndicator(const DropTarget& target);
+
 	TrackContainer* m_tc;
 	using trackViewList = QList<TrackView*>;
 	trackViewList m_trackViews;
@@ -181,6 +216,8 @@ private:
 	float m_ppb;
 
 	RubberBand * m_rubberBand;
+	DropTarget m_dropTarget;
+	DropIndicatorOverlay* m_dropIndicator = nullptr;
 
 signals:
 	void positionChanged( const lmms::TimePos & _pos );

@@ -30,6 +30,7 @@
 #include "ClipView.h"
 #include "ComboBox.h"
 #include "DataFile.h"
+#include "DeprecationHelper.h"
 #include "embed.h"
 #include "Knob.h"
 #include "LedCheckBox.h"
@@ -153,6 +154,22 @@ void PatternEditor::dropEvent(QDropEvent* de)
 
 	if( type.left( 6 ) == "track_" )
 	{
+		const bool fromSignal = (sender() != nullptr);
+		DropTarget target;
+		if (!fromSignal)
+		{
+			const QPoint viewportPos = contentWidget()->viewport()->mapFrom(this, position(de));
+			target = resolveDropTarget(de->mimeData(), viewportPos);
+		}
+		clearDropIndicator();
+
+		if (target.mode == DropTarget::Mode::Replace && target.replaceTrackView
+			&& target.replaceTrackView->handleTrackReplaceDrop(de, false))
+		{
+			updateMaxSteps();
+			return;
+		}
+
 		DataFile dataFile( value.toUtf8() );
 		Track * t = Track::create( dataFile.content().firstChild().toElement(), model() );
 
@@ -174,6 +191,10 @@ void PatternEditor::dropEvent(QDropEvent* de)
 		{
 			t->deleteClips();
 			t->createClipsForPattern(m_ps->numOfPatterns() - 1);
+		}
+		if (target.mode == DropTarget::Mode::Insert)
+		{
+			placeNewTrackAt(t, target.insertIndex);
 		}
 		m_ps->updateAfterTrackAdd();
 

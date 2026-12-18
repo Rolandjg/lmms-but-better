@@ -99,6 +99,7 @@ protected slots:
 	void changeName();
 	void transposeSelection();
 	void clearNotesOutOfBounds();
+	void onClipDestroyed() override;
 
 
 protected:

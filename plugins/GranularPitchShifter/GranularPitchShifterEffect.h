@@ -26,6 +26,7 @@
 #define LMMS_GRANULAR_PITCH_SHIFTER_EFFECT_H
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -65,7 +66,7 @@ public:
 	float getHermiteSample(double index, int ch)
 	{
 		const std::size_t bufSize = m_ringBuf.size();
-		if (bufSize < 4) { return 0.f; }
+		if (bufSize < 4 || !std::isfinite(index)) { return 0.f; }
 		if (index < 0.0 || index >= static_cast<double>(bufSize))
 		{
 			index = std::fmod(index, static_cast<double>(bufSize));
@@ -105,7 +106,7 @@ public:
 			std::copysign((absInput - SatuSafeVol) / (1.f + (absInput - SatuSafeVol) * SatuStrength) + SatuSafeVol, input);
 	}
 
-	void sampleRateNeedsUpdate() { m_sampleRateNeedsUpdate = true; }
+	void sampleRateNeedsUpdate() { m_sampleRateNeedsUpdate.store(true, std::memory_order_release); }
 
 	void changeSampleRate();
 
@@ -191,7 +192,7 @@ private:
 	double m_oldGlide = -1;
 	double m_glideCoef = 0;
 
-	bool m_sampleRateNeedsUpdate = false;
+	std::atomic<bool> m_sampleRateNeedsUpdate{false};
 	bool m_updatePitches = true;
 
 	friend class GranularPitchShifterControls;

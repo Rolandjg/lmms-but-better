@@ -72,6 +72,9 @@ public:
 	// Create a menu for assigning/creating channels for this track
 	QMenu * createMixerMenu( QString title, QString newMixerLabel ) override;
 
+	TrackLabelButton* trackLabelButton() const { return m_tlb; }
+	bool handleTrackReplaceDrop(QDropEvent* de, bool droppedOnLabel) override;
+
 public slots:
 	//! @brief Create and assign a new mixer Channel for this track
 	void createMixerLine();

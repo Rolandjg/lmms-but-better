@@ -219,4 +219,11 @@ int compressbands(const float *absspec_buffer, float *compressedband, int num_ol
 }
 
 
+std::mutex& fftwPlannerMutex()
+{
+	static std::mutex mutex;
+	return mutex;
+}
+
+
 } // namespace lmms

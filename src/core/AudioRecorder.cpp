@@ -137,6 +137,8 @@ public:
 		}
 	}
 
+	bool affinityMatters() const override { return true; }
+
 	bool isFinished() const override
 	{
 		return !m_stopFlag || m_stopFlag->load(std::memory_order_acquire);
@@ -330,7 +332,7 @@ bool AudioRecorder::openInputStream()
 	const ch_cnt_t actualChannels = obtained.channels > 0 ? static_cast<ch_cnt_t>(obtained.channels) : 1;
 	m_captureSampleRate.store(actualRate, std::memory_order_release);
 	m_captureChannels.store(actualChannels, std::memory_order_release);
-	updateHpfCoefficients(actualRate);
+	updateHpfCoefficients(actualRate, m_hpfCutoffHz.load(std::memory_order_relaxed));
 
 	// Reset filter state cleanly before unpausing
 	std::fill(std::begin(m_hpfX1), std::end(m_hpfX1), 0.0f);
@@ -401,10 +403,10 @@ double AudioRecorder::recordedSeconds() const
 	return static_cast<double>(m_recordedFrames) / static_cast<double>(m_takeSampleRate);
 }
 
-void AudioRecorder::updateHpfCoefficients(sample_rate_t sampleRate)
+void AudioRecorder::updateHpfCoefficients(sample_rate_t sampleRate, float cutoffHz)
 {
 	if (sampleRate < 8000) { sampleRate = 44100; }
-	const double fc = std::clamp(static_cast<double>(m_hpfCutoffHz), 15.0, std::min(500.0, sampleRate * 0.25));
+	const double fc = std::clamp(static_cast<double>(cutoffHz), 15.0, std::min(500.0, sampleRate * 0.25));
 	const double w0 = 2.0 * std::numbers::pi * fc / static_cast<double>(sampleRate);
 	const double cosW0 = std::cos(w0);
 	const double sinW0 = std::sin(w0);
@@ -417,12 +419,13 @@ void AudioRecorder::updateHpfCoefficients(sample_rate_t sampleRate)
 	const double a1 = (-2.0 * cosW0) / a0;
 	const double a2 = (1.0 - alpha) / a0;
 
-	m_hpfB0.store(static_cast<float>(b0), std::memory_order_relaxed);
-	m_hpfB1.store(static_cast<float>(b1), std::memory_order_relaxed);
-	m_hpfB2.store(static_cast<float>(b2), std::memory_order_relaxed);
-	m_hpfA1.store(static_cast<float>(a1), std::memory_order_relaxed);
-	m_hpfA2.store(static_cast<float>(a2), std::memory_order_relaxed);
+	m_hpfB0 = static_cast<float>(b0);
+	m_hpfB1 = static_cast<float>(b1);
+	m_hpfB2 = static_cast<float>(b2);
+	m_hpfA1 = static_cast<float>(a1);
+	m_hpfA2 = static_cast<float>(a2);
 	m_hpfPreparedRate = sampleRate;
+	m_hpfPreparedCutoff = cutoffHz;
 }
 
 void AudioRecorder::pushCapturedFrames(
@@ -434,19 +437,21 @@ void AudioRecorder::pushCapturedFrames(
 	{
 		m_captureSampleRate.store(sampleRate, std::memory_order_release);
 	}
-	if (m_hpfPreparedRate != sampleRate && sampleRate >= 8000)
+	const float cutoffHz = m_hpfCutoffHz.load(std::memory_order_relaxed);
+	const sample_rate_t effectiveRate = sampleRate >= 8000 ? sampleRate : 44100;
+	if (m_hpfPreparedRate != effectiveRate || m_hpfPreparedCutoff != cutoffHz)
 	{
-		updateHpfCoefficients(sampleRate);
+		updateHpfCoefficients(effectiveRate, cutoffHz);
 	}
 
 	const auto chMode = static_cast<ChannelMode>(m_channelModeAtomic.load(std::memory_order_relaxed));
 	const float gain = m_inputGainLinear.load(std::memory_order_relaxed);
 	const bool hpfOn = m_hpfEnabled.load(std::memory_order_relaxed);
-	const float b0 = m_hpfB0.load(std::memory_order_relaxed);
-	const float b1 = m_hpfB1.load(std::memory_order_relaxed);
-	const float b2 = m_hpfB2.load(std::memory_order_relaxed);
-	const float a1 = m_hpfA1.load(std::memory_order_relaxed);
-	const float a2 = m_hpfA2.load(std::memory_order_relaxed);
+	const float b0 = m_hpfB0;
+	const float b1 = m_hpfB1;
+	const float b2 = m_hpfB2;
+	const float a1 = m_hpfA1;
+	const float a2 = m_hpfA2;
 	const bool gateOn = m_gateEnabled.load(std::memory_order_relaxed);
 	const float gateThresh = m_gateThresholdLinear.load(std::memory_order_relaxed);
 	const bool limiterOn = m_limiterEnabled.load(std::memory_order_relaxed);
@@ -1282,11 +1287,13 @@ void AudioRecorder::postProcessBuffer(
 			}
 			const std::size_t startIdx = (first > padFrames) ? (first - padFrames) : 0;
 			const std::size_t endIdx = std::min(frames.size(), last + 1 + padFrames);
-			if (startIdx > 0 || endIdx < frames.size())
+			if (endIdx < frames.size())
 			{
-				frames.assign(
-					frames.begin() + static_cast<std::ptrdiff_t>(startIdx),
-					frames.begin() + static_cast<std::ptrdiff_t>(endIdx));
+				frames.erase(frames.begin() + static_cast<std::ptrdiff_t>(endIdx), frames.end());
+			}
+			if (startIdx > 0)
+			{
+				frames.erase(frames.begin(), frames.begin() + static_cast<std::ptrdiff_t>(startIdx));
 			}
 		}
 	}
@@ -1321,6 +1328,14 @@ void AudioRecorder::ensureMonitorHandle(bool shouldMonitor)
 		{
 			m_monitorStopFlag->store(true, std::memory_order_release);
 		}
+		if (m_monitorPlayHandle && ae)
+		{
+			// AudioMonitorPlayHandle has GUI-thread affinity, so removePlayHandle()
+			// synchronously removes and deletes it under AudioEngine's change mutex
+			// before m_monitorBusHandle or m_monitorRing can be destroyed.
+			ae->removePlayHandle(m_monitorPlayHandle);
+		}
+		m_monitorPlayHandle = nullptr;
 		return;
 	}
 
@@ -1342,15 +1357,25 @@ void AudioRecorder::ensureMonitorHandle(bool shouldMonitor)
 	}
 
 	m_monitorPushActive.store(true, std::memory_order_release);
-	const bool alive = m_monitorAliveFlag && m_monitorAliveFlag->load(std::memory_order_acquire);
+	const bool alive = m_monitorPlayHandle != nullptr
+		&& m_monitorAliveFlag && m_monitorAliveFlag->load(std::memory_order_acquire);
 	const bool stopped = !m_monitorStopFlag || m_monitorStopFlag->load(std::memory_order_acquire);
 	if (!alive || stopped)
 	{
+		if (m_monitorPlayHandle)
+		{
+			ae->removePlayHandle(m_monitorPlayHandle);
+			m_monitorPlayHandle = nullptr;
+		}
 		m_monitorStopFlag = std::make_shared<std::atomic<bool>>(false);
 		m_monitorAliveFlag = std::make_shared<std::atomic<bool>>(true);
 		auto* handle = new detail::AudioMonitorPlayHandle(
 			m_monitorBusHandle.get(), *m_monitorRing, m_monitorStopFlag, m_monitorAliveFlag, m_monitorGainAtom);
-		if (!ae->addPlayHandle(handle))
+		if (ae->addPlayHandle(handle))
+		{
+			m_monitorPlayHandle = handle;
+		}
+		else
 		{
 			m_monitorAliveFlag->store(false, std::memory_order_release);
 		}
@@ -1517,8 +1542,7 @@ void AudioRecorder::setHighPassEnabled(bool enabled)
 
 void AudioRecorder::setHighPassCutoffHz(float hz)
 {
-	m_hpfCutoffHz = std::clamp(hz, 20.0f, 250.0f);
-	updateHpfCoefficients(m_captureSampleRate.load(std::memory_order_relaxed));
+	m_hpfCutoffHz.store(std::clamp(hz, 20.0f, 250.0f), std::memory_order_relaxed);
 	saveSettings();
 	emit settingsChanged();
 }
@@ -1660,8 +1684,8 @@ void AudioRecorder::loadSettings()
 	m_inputGainLinear.store(dbfsToAmp(m_inputGainDb), std::memory_order_relaxed);
 
 	m_hpfEnabled.store(cfg->value(ConfigSection, "hpfenabled", "1").toInt() != 0, std::memory_order_relaxed);
-	m_hpfCutoffHz = std::clamp(cfg->value(ConfigSection, "hpfcutoff", "80").toFloat(), 20.0f, 250.0f);
-	updateHpfCoefficients(m_captureSampleRate.load(std::memory_order_relaxed));
+	m_hpfCutoffHz.store(std::clamp(cfg->value(ConfigSection, "hpfcutoff", "80").toFloat(), 20.0f, 250.0f),
+		std::memory_order_relaxed);
 
 	m_gateEnabled.store(cfg->value(ConfigSection, "gateenabled", "0").toInt() != 0, std::memory_order_relaxed);
 	m_gateThresholdDb = std::clamp(cfg->value(ConfigSection, "gatethreshold", "-45").toFloat(), -60.0f, -10.0f);
@@ -1694,7 +1718,7 @@ void AudioRecorder::saveSettings() const
 	cfg->setValue(ConfigSection, "monitorvolume", QString::number(m_monitorVolume.load(std::memory_order_relaxed), 'f', 3));
 	cfg->setValue(ConfigSection, "inputgaindb", QString::number(m_inputGainDb, 'f', 2));
 	cfg->setValue(ConfigSection, "hpfenabled", QString::number(m_hpfEnabled.load(std::memory_order_relaxed) ? 1 : 0));
-	cfg->setValue(ConfigSection, "hpfcutoff", QString::number(m_hpfCutoffHz, 'f', 1));
+	cfg->setValue(ConfigSection, "hpfcutoff", QString::number(m_hpfCutoffHz.load(std::memory_order_relaxed), 'f', 1));
 	cfg->setValue(ConfigSection, "gateenabled", QString::number(m_gateEnabled.load(std::memory_order_relaxed) ? 1 : 0));
 	cfg->setValue(ConfigSection, "gatethreshold", QString::number(m_gateThresholdDb, 'f', 1));
 	cfg->setValue(ConfigSection, "limiterenabled", QString::number(m_limiterEnabled.load(std::memory_order_relaxed) ? 1 : 0));

@@ -144,6 +144,7 @@ NotePlayHandle::~NotePlayHandle()
 	{
 		m_instrumentTrack->m_notes[key()] = nullptr;
 	}
+	m_instrumentTrack->m_sustainedNotes.removeAll( this );
 
 	m_subNotes.clear();
 

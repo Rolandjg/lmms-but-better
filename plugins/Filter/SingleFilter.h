@@ -24,6 +24,7 @@
 #define LMMS_SINGLE_FILTER_H
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 #include "Effect.h"
@@ -65,6 +66,7 @@ private:
 	float m_sampleRate = 0.f;
 	int m_lastType = -1;
 	bool m_smoothersPrimed = false;
+	std::atomic<bool> m_resetPending{false};
 	double m_lfoPhase = 0.0;
 	int64_t m_shStep = -1;
 	float m_shValue = 0.f;

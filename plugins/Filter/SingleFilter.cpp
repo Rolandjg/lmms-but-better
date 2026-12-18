@@ -96,7 +96,8 @@ void SingleFilterEffect::resetState()
 
 void SingleFilterEffect::onEnabledChanged()
 {
-	resetState();
+	// Defer DSP state reset to the audio thread so it never races with processImpl()
+	m_resetPending.store(true, std::memory_order_release);
 }
 
 
@@ -130,6 +131,11 @@ Effect::ProcessStatus SingleFilterEffect::processImpl(SampleFrame* buf, const f_
 		m_cutoffSmoothR.setTime(0.008f, sr);
 		m_resSmooth.setTime(0.008f, sr);
 		m_morphSmooth.setTime(0.008f, sr);
+		m_resetPending.store(false, std::memory_order_relaxed);
+		resetState();
+	}
+	else if (m_resetPending.exchange(false, std::memory_order_acquire))
+	{
 		resetState();
 	}
 

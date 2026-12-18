@@ -61,6 +61,7 @@ protected slots:
 	void flipY();
 	void flipX();
 	void setProgressionType(lmms::AutomationClip::ProgressionType type);
+	void onClipDestroyed() override;
 
 protected:
 	void constructContextMenu( QMenu * ) override;

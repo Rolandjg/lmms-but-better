@@ -182,7 +182,7 @@ TimePos MidiClip::beatClipLength() const
 Note * MidiClip::addNote( const Note & _new_note, const bool _quant_pos )
 {
 	auto new_note = _new_note.clone();
-	if (_quant_pos && gui::getGUI()->pianoRoll())
+	if (_quant_pos && gui::getGUI() && gui::getGUI()->pianoRoll())
 	{
 		new_note->quantizePos(gui::getGUI()->pianoRoll()->quantization());
 	}
@@ -353,13 +353,17 @@ void MidiClip::rearrangeAllNotes()
 
 void MidiClip::clearNotes()
 {
+	NoteVector oldNotes;
 	instrumentTrack()->lock();
-	for (const auto& note : m_notes)
+	oldNotes.swap(m_notes);
+	instrumentTrack()->unlock();
+
+	emit notesReset();
+
+	for (Note* note : oldNotes)
 	{
 		delete note;
 	}
-	m_notes.clear();
-	instrumentTrack()->unlock();
 
 	checkType();
 	updateLength();
@@ -582,8 +586,7 @@ void MidiClip::loadSettings( const QDomElement & _this )
 		toggleMute();
 	}
 
-	clearNotes();
-
+	NoteVector newNotes;
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
 	{
@@ -592,10 +595,23 @@ void MidiClip::loadSettings( const QDomElement & _this )
 		{
 			auto n = new Note;
 			n->restoreState( node.toElement() );
-			m_notes.push_back( n );
+			newNotes.push_back( n );
 		}
 		node = node.nextSibling();
-        }
+	}
+
+	NoteVector oldNotes;
+	instrumentTrack()->lock();
+	oldNotes.swap(m_notes);
+	m_notes.swap(newNotes);
+	instrumentTrack()->unlock();
+
+	emit notesReset();
+
+	for (Note* note : oldNotes)
+	{
+		delete note;
+	}
 
 	m_steps = _this.attribute( "steps" ).toInt();
 	if( m_steps == 0 )

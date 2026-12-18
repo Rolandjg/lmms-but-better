@@ -437,6 +437,7 @@ void InstrumentTrackWindow::updateName()
 void InstrumentTrackWindow::updateInstrumentView()
 {
 	delete m_instrumentView;
+	m_instrumentView = nullptr;
 	if( m_track->m_instrument != nullptr )
 	{
 		m_instrumentView = m_track->m_instrument->createView( m_tabWidget );
@@ -453,11 +454,18 @@ void InstrumentTrackWindow::updateInstrumentView()
 				std::max(INSTRUMENT_HEIGHT, m_instrumentView->maximumHeight()),
 			};
 		// The tab widget also needs room for its tab bar, otherwise views taller
-		// than the default size get clipped at the bottom
+		// than the default size get clipped at the bottom. Clamp to QWIDGETSIZE_MAX
+		// so fixed-size views that leave maximumHeight() unconstrained don't overflow.
+		const int tabMaxWidth = m_instrumentView->width() >= QWIDGETSIZE_MAX - 4
+			? QWIDGETSIZE_MAX
+			: std::max(maxSize.width(), m_instrumentView->width() + 4);
+		const int viewMaxHeight = m_instrumentView->maximumHeight();
+		const int tabMaxHeight = viewMaxHeight >= QWIDGETSIZE_MAX - (GRAPHIC_TAB_HEIGHT - 1)
+			? QWIDGETSIZE_MAX
+			: std::max(maxSize.height(), viewMaxHeight + GRAPHIC_TAB_HEIGHT - 1);
 		m_tabWidget->setMaximumSize(m_instrumentView->isResizable()
 			? maxSize
-			: QSize{std::max(maxSize.width(), m_instrumentView->width() + 4),
-				std::max(maxSize.height(), m_instrumentView->maximumHeight() + GRAPHIC_TAB_HEIGHT - 1)});
+			: QSize{tabMaxWidth, tabMaxHeight});
 		// Individual tabs must also have their maximum widths set,
 		// otherwise they will remain wide, and their overflowing contents
 		// will get clipped.
@@ -538,7 +546,8 @@ void InstrumentTrackWindow::focusInEvent( QFocusEvent* )
 void InstrumentTrackWindow::dragEnterEventGeneric( QDragEnterEvent* event )
 {
 	StringPairDrag::processDragEnterEvent( event,
-		"instrument,presetfile,pluginpresetfile,samplefile,sampleclip_data" );
+		"instrument,presetfile,pluginpresetfile,samplefile,sampleclip_data,"
+		"soundfontfile,patchfile,vstpluginfile" );
 }
 
 
@@ -573,7 +582,8 @@ void InstrumentTrackWindow::dropEvent( QDropEvent* event )
 		event->accept();
 		setFocus();
 	}
-	else if( type == "pluginpresetfile" || type == "samplefile" )
+	else if( type == "pluginpresetfile" || type == "samplefile"
+		|| type == "soundfontfile" || type == "patchfile" || type == "vstpluginfile" )
 	{
 		const QString ext = FileItem::extension( value );
 		Instrument * i = m_track->instrument();
@@ -726,6 +736,7 @@ void InstrumentTrackWindow::viewPrevInstrument()
 
 void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 {
+	if (!w) { return; }
 	// "-1" :
 	// in "TabWidget::addTab", under "Position tab's window", the widget is
 	// moved up by 1 pixel

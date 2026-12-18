@@ -170,6 +170,7 @@ private:
 
 signals:
 	void destroyedMidiClip( lmms::MidiClip* );
+	void notesReset();
 } ;
 
 

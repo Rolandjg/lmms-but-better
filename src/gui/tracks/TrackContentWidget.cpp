@@ -28,6 +28,7 @@
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QPixmapCache>
 #include <QProgressDialog>
 
@@ -104,6 +105,10 @@ void TrackContentWidget::updateBackground()
 
 
 
+//! Maximum width of the cached background tile pixmap. Above this zoom level, paint the visible rect directly
+//! so deep zoom never allocates multi-megapixel background pixmaps.
+constexpr int MAX_CACHED_BG_WIDTH = 4096;
+
 void TrackContentWidget::rebuildBackground()
 {
 	m_backgroundDirty = false;
@@ -118,6 +123,13 @@ void TrackContentWidget::rebuildBackground()
 	// Assume even-pixels-per-bar. Makes sense, should be like this anyways
 	const int ppb = static_cast<int>( tcv->pixelsPerBar() );
 	if (ppb <= 0) { return; }
+
+	const qint64 tileWidth = static_cast<qint64>(ppb) * BARS_PER_GROUP * 2;
+	if (tileWidth > MAX_CACHED_BG_WIDTH)
+	{
+		m_background = QPixmap();
+		return;
+	}
 
 	// Coarse grid appears every bar (less frequently if quantization > 1 bar)
 	const float coarseGridResolution = (snapSize >= 1) ? snapSize : 1;
@@ -144,7 +156,7 @@ void TrackContentWidget::rebuildBackground()
 	QString cacheKey;
 	if (cacheable)
 	{
-		cacheKey = QStringLiteral("tcw_bg:%1x%2:%3:%4:%5:%6:%7:%8:%9:%10:%11:%12:%13:%14")
+		cacheKey = QStringLiteral("tcw_bg:%1x%2:%3:%4:%5:%6:%7:%8:%9:%10:%11:%12:%13:%14:%15")
 			.arg(w).arg(h)
 			.arg(QString::number(coarseGridResolution, 'g', 6), QString::number(fineGridResolution, 'g', 6))
 			.arg(m_darkerColor.color().rgba(), 0, 16)
@@ -205,7 +217,8 @@ void TrackContentWidget::rebuildBackground()
 
 void TrackContentWidget::addClipView( ClipView * clipv )
 {
-	Clip * clip = clipv->getClip();
+	Clip * clip = clipv ? clipv->getClip() : nullptr;
+	if (!clip) { return; }
 
 	m_clipViews.push_back( clipv );
 
@@ -232,6 +245,22 @@ void TrackContentWidget::removeClipView( ClipView * clipv )
 		m_clipViews.erase( it );
 		Engine::getSong()->setModified();
 	}
+}
+
+
+
+
+bool TrackContentWidget::hasClipView(const Clip* clip) const
+{
+	if (!clip) { return false; }
+	for (ClipView* clipView : m_clipViews)
+	{
+		if (clipView && clipView->getClip() == clip)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 
@@ -269,7 +298,9 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 		// first show clip for current pattern...
 		for (const auto& clipView : m_clipViews)
 		{
-			if (clipView->getClip()->startPosition().getBar() == curPattern)
+			Clip* clip = clipView ? clipView->getClip() : nullptr;
+			if (!clip) { continue; }
+			if (clip->startPosition().getBar() == curPattern)
 			{
 				clipView->move(0, clipView->y());
 				clipView->raise();
@@ -280,7 +311,9 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 		// ...then hide others to avoid flickering
 		for (const auto& clipView : m_clipViews)
 		{
-			if (clipView->getClip()->startPosition().getBar() != curPattern) { clipView->hide(); }
+			Clip* clip = clipView ? clipView->getClip() : nullptr;
+			if (!clip) { continue; }
+			if (clip->startPosition().getBar() != curPattern) { clipView->hide(); }
 		}
 		setUpdatesEnabled( true );
 		return;
@@ -292,9 +325,12 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	setUpdatesEnabled(false);
 	for (ClipView* clipView : m_clipViews)
 	{
-		Clip* clip = clipView->getClip();
+		Clip* clip = clipView ? clipView->getClip() : nullptr;
+		if (!clip) { continue; }
 
-		const auto xPos = static_cast<int>((clip->startPosition() - begin) * ppb / TimePos::ticksPerBar());
+		const auto rawX = static_cast<qint64>(std::llround(
+			static_cast<double>(clip->startPosition().getTicks() - begin.getTicks()) * ppb / TimePos::ticksPerBar()));
+		const auto xPos = static_cast<int>(std::clamp<qint64>(rawX, -QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
 		clipView->move(xPos, clipView->y());
 		if (!clipView->isVisible())
 		{
@@ -318,10 +354,8 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 TimePos TrackContentWidget::getPosition( int mouseX )
 {
 	TrackContainerView * tv = m_trackView->trackContainerView();
-	return TimePos( tv->currentPosition() +
-					 mouseX *
-					 TimePos::ticksPerBar() /
-					 static_cast<int>( tv->pixelsPerBar() ) );
+	return TimePos(tv->currentPosition().getTicks() +
+		static_cast<tick_t>(static_cast<double>(mouseX) * TimePos::ticksPerBar() / tv->pixelsPerBar()));
 }
 
 
@@ -643,19 +677,99 @@ void TrackContentWidget::paintEvent( QPaintEvent * pe )
 {
 	// Assume even-pixels-per-bar. Makes sense, should be like this anyways
 	const TrackContainerView * tcv = m_trackView->trackContainerView();
-	int ppb = static_cast<int>( tcv->pixelsPerBar() );
+	const int ppb = static_cast<int>( tcv->pixelsPerBar() );
 	QPainter p( this );
 	// Don't draw background on Pattern Editor
 	if (m_trackView->trackContainerView() != getGUI()->patternEditor()->m_editor)
 	{
-		if (m_backgroundDirty || m_background.height() != height())
+		if (ppb <= 0) { return; }
+		const qint64 tileWidth = static_cast<qint64>(ppb) * BARS_PER_GROUP * 2;
+		if (tileWidth <= MAX_CACHED_BG_WIDTH)
 		{
-			rebuildBackground();
+			if (m_backgroundDirty || m_background.isNull() || m_background.height() != height() || m_background.width() != tileWidth)
+			{
+				rebuildBackground();
+			}
+			if (!m_background.isNull())
+			{
+				const auto rawOffset = static_cast<qint64>(std::llround(
+					static_cast<double>(tcv->currentPosition().getTicks()) * ppb / TimePos::ticksPerBar()));
+				const int tileW = m_background.width();
+				const int offsetX = static_cast<int>(((rawOffset % tileW) + tileW) % tileW);
+				p.drawTiledPixmap(rect(), m_background, QPoint(offsetX, 0));
+			}
 		}
-		if (!m_background.isNull())
+		else
 		{
-			p.drawTiledPixmap(rect(), m_background, QPoint(
-					tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar(), 0));
+			if (!m_background.isNull()) { m_background = QPixmap(); }
+			m_backgroundDirty = false;
+
+			const int h = height();
+			const QRect dirty = pe->rect().intersected(rect());
+			if (dirty.isEmpty() || h <= 0) { return; }
+
+			const double ticksPerBar = std::max(1, TimePos::ticksPerBar());
+			const double originPx = static_cast<double>(tcv->currentPosition().getTicks()) * ppb / ticksPerBar;
+			const double leftGlobal = originPx + dirty.left();
+			const double rightGlobal = originPx + dirty.right() + 1.0;
+
+			// Alternating 4-bar darker / lighter bands
+			const double groupW = static_cast<double>(ppb) * BARS_PER_GROUP;
+			const auto firstGroup = static_cast<qint64>(std::floor(leftGlobal / groupW));
+			const auto lastGroup = static_cast<qint64>(std::floor((rightGlobal - 1.0) / groupW));
+			for (qint64 g = firstGroup; g <= lastGroup; ++g)
+			{
+				const double gx0 = std::max(leftGlobal, g * groupW) - originPx;
+				const double gx1 = std::min(rightGlobal, (g + 1) * groupW) - originPx;
+				if (gx1 > gx0)
+				{
+					p.fillRect(QRectF(gx0, 0.0, gx1 - gx0, h), ((g & 1) == 0) ? darkerColor() : lighterColor());
+				}
+			}
+
+			const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+			const double coarseStep = static_cast<double>(ppb) * ((snapSize >= 1.f) ? snapSize : 1.f);
+			double fineRes = snapSize;
+			const double pixelsBetweenLines = static_cast<double>(ppb) * snapSize;
+			if (pixelsBetweenLines < MIN_PIXELS_BETWEEN_LINES)
+			{
+				const int scaleFactor = 1 << static_cast<int>(std::ceil(std::log2(MIN_PIXELS_BETWEEN_LINES / pixelsBetweenLines)));
+				fineRes *= scaleFactor;
+			}
+			const double fineStep = static_cast<double>(ppb) * fineRes;
+
+			const auto drawVerticalLines = [&](double step, double xShift) {
+				if (step < 1.0) { return; }
+				const auto firstIdx = static_cast<qint64>(std::floor((leftGlobal - xShift) / step));
+				const auto lastIdx = static_cast<qint64>(std::ceil((rightGlobal - xShift) / step));
+				for (qint64 idx = firstIdx; idx <= lastIdx; ++idx)
+				{
+					const double x = idx * step + xShift - originPx;
+					if (x >= dirty.left() - 2.0 && x <= dirty.right() + 2.0)
+					{
+						p.drawLine(QLineF(x, 0.0, x, h));
+					}
+				}
+			};
+
+			// Fine grid
+			p.setPen(QPen(fineGridColor(), fineGridWidth()));
+			drawVerticalLines(fineStep, 0.0);
+
+			// Coarse grid
+			p.setPen(QPen(coarseGridColor(), coarseGridWidth()));
+			drawVerticalLines(coarseStep, 0.0);
+
+			if (embossWidth() > 0)
+			{
+				p.setPen(QPen(embossColor(), embossWidth()));
+				drawVerticalLines(coarseStep, coarseGridWidth() + embossOffset());
+			}
+
+			// Horizontal bottom divider
+			p.setPen(QPen(horizontalColor(), horizontalWidth()));
+			const int hy = h - (horizontalWidth() + 1) / 2;
+			p.drawLine(dirty.left(), hy, dirty.right() + 1, hy);
 		}
 	}
 }

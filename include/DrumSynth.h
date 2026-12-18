@@ -54,6 +54,24 @@ private:
 		std::size_t size, QString file);
 	int GetPrivateProfileInt(const char* sec, const char* key, int def, QString file);
 	float GetPrivateProfileFloat(const char* sec, const char* key, float def, QString file);
+
+	// Per-instance synthesis state (thread-safe when decoding .ds files concurrently)
+	float envpts[8][3][32] = {};
+	float envData[8][6] = {};
+	int chkOn[8] = {};
+	int sliLev[8] = {};
+	float timestretch = 1.0f;
+	short clippoint = 0;
+	float DF[1200] = {};
+	float phi[1200] = {};
+	long wavewords = 0;
+	long wavemode = 0;
+	float mem_t = 1.0f;
+	float mem_o = 1.0f;
+	float mem_n = 1.0f;
+	float mem_b = 1.0f;
+	float mem_tune = 1.0f;
+	float mem_time = 1.0f;
 };
 
 } // namespace lmms

@@ -151,7 +151,10 @@ void TrackLabelButton::dragEnterEvent( QDragEnterEvent * _dee )
 void TrackLabelButton::dropEvent( QDropEvent * _de )
 {
 	m_trackView->dropEvent( _de );
-	setChecked( true );
+	if (_de->isAccepted())
+	{
+		setChecked( true );
+	}
 }
 
 

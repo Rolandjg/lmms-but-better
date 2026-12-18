@@ -27,6 +27,7 @@
 #include <QApplication>
 #include <QMenu>
 #include <QPainter>
+#include <QPaintEvent>
 
 #include "Engine.h"
 #include "GuiApplication.h"
@@ -80,6 +81,7 @@ void PatternClipView::constructContextMenu(QMenu* _cm)
 
 void PatternClipView::mouseDoubleClickEvent(QMouseEvent*)
 {
+	if (!m_patternClip) { return; }
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
 
 	openInPatternEditor();
@@ -88,11 +90,15 @@ void PatternClipView::mouseDoubleClickEvent(QMouseEvent*)
 
 
 
-void PatternClipView::paintEvent(QPaintEvent*)
+void PatternClipView::paintEvent(QPaintEvent* pe)
 {
+	if (!m_patternClip) { return; }
 	QPainter painter( this );
 
-	if( !needsUpdate() )
+	constexpr int MaxCachedClipWidth = 4096;
+	const bool useCache = width() <= MaxCachedClipWidth;
+
+	if (useCache && !needsUpdate() && !m_paintPixmap.isNull() && m_paintPixmap.size() == size())
 	{
 		painter.drawPixmap( 0, 0, m_paintPixmap );
 		return;
@@ -100,12 +106,21 @@ void PatternClipView::paintEvent(QPaintEvent*)
 
 	setNeedsUpdate( false );
 
-	if (m_paintPixmap.isNull() || m_paintPixmap.size() != size())
+	QPainter cachePainter;
+	if (useCache)
 	{
-		m_paintPixmap = QPixmap(size());
+		if (m_paintPixmap.isNull() || m_paintPixmap.size() != size())
+		{
+			m_paintPixmap = QPixmap(size());
+		}
+		cachePainter.begin(&m_paintPixmap);
+	}
+	else if (!m_paintPixmap.isNull())
+	{
+		m_paintPixmap = QPixmap();
 	}
 
-	QPainter p( &m_paintPixmap );
+	QPainter& p = useCache ? cachePainter : painter;
 
 	QLinearGradient lingrad( 0, 0, 0, height() );
 	QColor c = getColorForDisplay( painter.background().color() );
@@ -113,13 +128,22 @@ void PatternClipView::paintEvent(QPaintEvent*)
 	lingrad.setColorAt( 0, c.lighter( 130 ) );
 	lingrad.setColorAt( 1, c.lighter( 70 ) );
 
-	beginClipPaint(p, m_paintPixmap, rect());
+	if (useCache)
+	{
+		beginClipPaint(p, m_paintPixmap, rect());
+	}
+	else
+	{
+		p.setClipRect(pe->rect().intersected(rect()));
+	}
 
+	const QRect fillArea = useCache ? rect() : pe->rect().intersected(rect());
 	// paint a black rectangle under the clip to prevent glitches with transparent backgrounds
-	p.fillRect( rect(), QColor( 0, 0, 0 ) );
+	p.fillRect(fillArea, QColor( 0, 0, 0 ));
 
-	const int pixelsPerPattern = Engine::patternStore()->lengthOfPattern(m_patternClip->patternIndex()) * pixelsPerBar();
-	int offset = static_cast<int>(m_patternClip->startTimeOffset() * (pixelsPerBar() / TimePos::ticksPerBar()))
+	const int pixelsPerPattern = std::max(1, static_cast<int>(Engine::patternStore()->lengthOfPattern(m_patternClip->patternIndex()) * pixelsPerBar()));
+	int offset = static_cast<int>(std::llround(
+		static_cast<double>(m_patternClip->startTimeOffset().getTicks()) * pixelsPerBar() / TimePos::ticksPerBar()))
 			% pixelsPerPattern;
 	if (offset < 2) {
 		offset += pixelsPerPattern;
@@ -127,11 +151,11 @@ void PatternClipView::paintEvent(QPaintEvent*)
 
 	if( gradient() )
 	{
-		p.fillRect( rect(), lingrad );
+		p.fillRect(fillArea, lingrad);
 	}
 	else
 	{
-		p.fillRect( rect(), c );
+		p.fillRect(fillArea, c);
 	}
 
 	// Draw notes
@@ -231,9 +255,11 @@ void PatternClipView::paintEvent(QPaintEvent*)
 		p.drawLine(m_markerPos, rect().bottom(), m_markerPos, rect().top());
 	}
 	
-	p.end();
-	
-	painter.drawPixmap( 0, 0, m_paintPixmap );
+	if (useCache)
+	{
+		cachePainter.end();
+		painter.drawPixmap( 0, 0, m_paintPixmap );
+	}
 }
 
 
@@ -266,9 +292,23 @@ void PatternClipView::changeName()
 
 void PatternClipView::update()
 {
+	if (!m_patternClip) { return; }
 	setToolTip(m_patternClip->name());
 
 	ClipView::update();
+}
+
+
+
+
+void PatternClipView::onClipDestroyed()
+{
+	m_patternClip = nullptr;
+	if (Engine::patternStore())
+	{
+		Engine::patternStore()->disconnect(this);
+	}
+	ClipView::onClipDestroyed();
 }
 
 } // namespace lmms::gui

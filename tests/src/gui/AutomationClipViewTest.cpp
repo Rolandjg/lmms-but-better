@@ -241,6 +241,28 @@ private slots:
 		songEditor()->setEditModeDraw();
 	}
 
+	void valuesAfterPastEndAndDeepZoomPaintAreSafe()
+	{
+		// AutomationClip::valuesAfter() past the last node used to call std::next(end())
+		QCOMPARE(m_clip->valuesAfter(TimePos(100 * TimePos::ticksPerBar())), nullptr);
+
+		auto* emptyClip = dynamic_cast<AutomationClip*>(m_track->createClip(TimePos(20 * TimePos::ticksPerBar())));
+		QVERIFY(emptyClip != nullptr);
+		QCOMPARE(emptyClip->valuesAfter(TimePos(0)), nullptr);
+		delete emptyClip;
+
+		// Deep zoom paint on AutomationClipView must not freeze or overflow bar line coordinates
+		const float origPpb = songEditor()->pixelsPerBar();
+		songEditor()->setPixelsPerBar(32768.f);
+		QCoreApplication::processEvents();
+		QElapsedTimer timer;
+		timer.start();
+		m_view->grab(QRect(0, 0, 200, m_view->height()));
+		QVERIFY2(timer.elapsed() < 2000, "deep zoom AutomationClipView paint took too long");
+		songEditor()->setPixelsPerBar(origPpb);
+		QCoreApplication::processEvents();
+	}
+
 	void cleanupTestCase()
 	{
 		m_gui->mainWindow()->deleteLater();

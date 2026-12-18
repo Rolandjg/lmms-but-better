@@ -2033,7 +2033,7 @@ void DataFile::findProblematicLadspaPlugins()
 		}
 	}
 
-	if (numberOfProblematicPlugins > 0)
+	if (numberOfProblematicPlugins > 0 && gui::getGUI() != nullptr)
 	{
 		QMessageBox::warning(nullptr, QObject::tr("LADSPA plugins"),
 			QObject::tr("The project contains %1 LADSPA plugin(s) which might have not been restored correctly! Please check the project.").arg(numberOfProblematicPlugins));

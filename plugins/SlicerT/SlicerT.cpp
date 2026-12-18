@@ -31,6 +31,7 @@
 #include <numbers>
 
 #include "Engine.h"
+#include "fft_helpers.h"
 #include "InstrumentTrack.h"
 #include "PathUtil.h"
 #include "SlicerTView.h"
@@ -333,7 +334,11 @@ std::vector<float> SlicerT::transientFrames(int from, int to) const
 	std::vector<float> fftIn(windowSize, 0);
 	std::array<fftwf_complex, windowSize> fftOut;
 
-	fftwf_plan fftPlan = fftwf_plan_dft_r2c_1d(windowSize, fftIn.data(), fftOut.data(), FFTW_MEASURE);
+	fftwf_plan fftPlan = nullptr;
+	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		fftPlan = fftwf_plan_dft_r2c_1d(windowSize, fftIn.data(), fftOut.data(), FFTW_MEASURE);
+	}
 
 	int lastPoint = from; // the range start is always a slice
 	float spectralFlux = 0;
@@ -370,7 +375,10 @@ std::vector<float> SlicerT::transientFrames(int from, int to) const
 		spectralFlux = 1E-10f; // again for no divison by zero
 	}
 
-	fftwf_destroy_plan(fftPlan);
+	{
+		std::lock_guard<std::mutex> fftwLock(fftwPlannerMutex());
+		fftwf_destroy_plan(fftPlan);
+	}
 
 	for (float& sliceValue : slices)
 	{

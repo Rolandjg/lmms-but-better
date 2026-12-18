@@ -1383,6 +1383,20 @@ void InlineAutomationOverlay::onAutomationModeChanged(bool)
 
 void InlineAutomationOverlay::onTrackAutomationsChanged()
 {
+	if (m_dragMode == DragMode::Node && m_dragClip)
+	{
+		m_dragClip->applyDragValue();
+	}
+	hideNodeReadout();
+	m_dragMode = DragMode::None;
+	m_dragNode.reset();
+	m_dragClip.clear();
+	m_moveOrigTimeMap.clear();
+	m_hoverNode.reset();
+	m_hoverSegment.reset();
+	m_hoverCurveHandle = false;
+	m_hoverCurve = false;
+
 	m_previewOverrideModel.clear();
 	reconnectWatchedClip();
 	reconnectPreviewModel();
@@ -1404,6 +1418,16 @@ void InlineAutomationOverlay::reconnectWatchedClip()
 	{
 		connect(m_watchedClip, &AutomationClip::dataChanged, this, qOverload<>(&QWidget::update));
 		connect(m_watchedClip, &Clip::destroyedClip, this, [this]() {
+			if (m_dragClip == m_watchedClip)
+			{
+				hideNodeReadout();
+				m_dragMode = DragMode::None;
+				m_dragNode.reset();
+				m_dragClip.clear();
+				m_moveOrigTimeMap.clear();
+			}
+			m_hoverNode.reset();
+			m_hoverSegment.reset();
 			m_watchedClip.clear();
 			update();
 		});

@@ -13,8 +13,10 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "ImportFilter.h"
 #include "InlineAutomationOverlay.h"
 #include "InstrumentTrack.h"
+#include "lmmsconfig.h"
 #include "MainApplication.h"
 #include "MainWindow.h"
 #include "ProjectJournal.h"
@@ -946,6 +948,115 @@ private slots:
 		volClip->applyValueHoldingFirst(TimePos(0), valMap);
 		QVERIFY(valMap.contains(vol));
 		QVERIFY(std::abs(valMap[vol] - 145.f) < 0.01f);
+	}
+
+	void midiImportWithInlineAutomationMode()
+	{
+#ifndef LMMS_HAVE_FLUIDSYNTH
+		QSKIP("MidiImport shows a blocking setup dialog when built without FluidSynth");
+#else
+		ConfigManager::inst()->setSF2File(m_configDir.path() + "/dummy.sf2");
+		ConfigManager::inst()->setValue("ui", "abletonstyleautomation", "1");
+		QCoreApplication::processEvents();
+		songEditor()->setAutomationMode(true);
+		QVERIFY(songEditor()->isAutomationMode());
+
+		// Write a minimal multi-track SMF with tempo, time sig, notes, CC7, pitch bend, and a >1 bar gap
+		auto chunk = [](const char tag[4], const QByteArray& payload) {
+			QByteArray out(tag, 4);
+			const quint32 len = static_cast<quint32>(payload.size());
+			out.append(static_cast<char>((len >> 24) & 0xFF));
+			out.append(static_cast<char>((len >> 16) & 0xFF));
+			out.append(static_cast<char>((len >> 8) & 0xFF));
+			out.append(static_cast<char>(len & 0xFF));
+			out.append(payload);
+			return out;
+		};
+
+		const QByteArray hdrPayload("\x00\x01\x00\x02\x01\xE0", 6); // format 1, 2 tracks, 480 ppqn
+		const QByteArray t0 = QByteArray::fromHex(
+			"00FF0305547261636B"
+			"00FF580404021808"
+			"00FF510307A120"
+			"8360FF5103061A80"
+			"00FF2F00");
+		const QByteArray t1 = QByteArray::fromHex(
+			"00FF03055069616E6F"
+			"00C000"
+			"00B00764"
+			"00903C64"
+			"8170B00750"
+			"8170803C00"
+			"00E00060"
+			"9E00904064"
+			"8360804000"
+			"00FF2F00");
+
+		const QString midiPath = m_configDir.path() + "/import_test.mid";
+		{
+			QFile f(midiPath);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write(chunk("MThd", hdrPayload));
+			f.write(chunk("MTrk", t0));
+			f.write(chunk("MTrk", t1));
+		}
+
+		const int initialTrackViews = static_cast<int>(songEditor()->trackViews().size());
+		ImportFilter::import(midiPath, Engine::getSong());
+		QCoreApplication::processEvents();
+
+		// Must have imported Tempo, TimeSig Num/Den, CC/PitchBend AutomationTracks + InstrumentTrack
+		QVERIFY(static_cast<int>(songEditor()->trackViews().size()) > initialTrackViews);
+
+		InstrumentTrack* importedInst = nullptr;
+		int automationTrackCount = 0;
+		for (gui::TrackView* tv : songEditor()->trackViews())
+		{
+			QVERIFY(tv != nullptr);
+			Track* t = tv->getTrack();
+			QVERIFY(t != nullptr);
+			if (t == m_track) { continue; }
+			if (auto* it = dynamic_cast<InstrumentTrack*>(t))
+			{
+				importedInst = it;
+				auto* ov = tv->getTrackContentWidget()->inlineAutomationOverlay();
+				QVERIFY(ov != nullptr);
+				QVERIFY(ov->isVisible());
+				ov->grab(); // Exercise paintEvent on freshly imported track
+			}
+			else if (t->type() == Track::Type::Automation)
+			{
+				++automationTrackCount;
+				QCOMPARE(tv->getTrackContentWidget()->inlineAutomationOverlay(),
+					static_cast<gui::InlineAutomationOverlay*>(nullptr));
+			}
+		}
+		QVERIFY(importedInst != nullptr);
+		QVERIFY(importedInst->numOfClips() >= 1);
+		QVERIFY(automationTrackCount >= 3);
+
+		// Add inline automation on the imported instrument track and evaluate it
+		AutomationClip* inlineVol = importedInst->ensureInlineAutomation(importedInst->volumeModel());
+		QVERIFY(inlineVol != nullptr);
+		inlineVol->putValue(TimePos(0), 75.f, false, true);
+		const AutomatedValueMap values = Engine::getSong()->automatedValuesAt(TimePos(0));
+		QVERIFY(values.contains(importedInst->volumeModel()));
+
+		// Toggle automation mode off and back on, then clean up all imported track views
+		songEditor()->setAutomationMode(false);
+		songEditor()->setAutomationMode(true);
+		QCoreApplication::processEvents();
+
+		const auto viewsCopy = songEditor()->trackViews();
+		for (gui::TrackView* tv : viewsCopy)
+		{
+			if (tv && tv != m_trackView)
+			{
+				songEditor()->deleteTrackView(tv);
+			}
+		}
+		QCoreApplication::processEvents();
+#endif
 	}
 };
 

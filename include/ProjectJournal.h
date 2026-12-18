@@ -76,10 +76,15 @@ public:
 
 	// make ID _id unused, but keep all global journalling information
 	// (order of journalling entries etc.) referring to _id - needed for
-	// restoring a journalling object later
-	void freeID( const jo_id_t _id )
+	// restoring a journalling object later. If _obj is non-null, only free
+	// the slot when it still points to _obj so a pending-delete object
+	// cannot clobber a live object that already reclaimed _id.
+	void freeID( const jo_id_t _id, JournallingObject * _obj = nullptr )
 	{
-		reallocID( _id, nullptr );
+		if( _obj == nullptr || m_joIDs.value( _id ) == _obj )
+		{
+			reallocID( _id, nullptr );
+		}
 	}
 
 	//! hack, not used when saving a file
@@ -120,6 +125,7 @@ private:
 	CheckPointStack m_redoCheckPoints;
 
 	bool m_journalling;
+	bool m_restoring = false;
 
 } ;
 

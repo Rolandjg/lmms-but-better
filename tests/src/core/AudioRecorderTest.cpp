@@ -233,6 +233,44 @@ private slots:
 		song->stop();
 		QVERIFY(!song->isRecording());
 	}
+
+	void monitorHandleRemovedSynchronouslyOnDestroy()
+	{
+		// Previously ~AudioRecorder() only flipped m_monitorStopFlag without removing
+		// AudioMonitorPlayHandle from AudioEngine, leaving dangling pointers to m_monitorRing
+		// and m_monitorBusHandle on the audio thread.
+		{
+			AudioRecorder recorder;
+			recorder.setHardwareCaptureEnabled(false);
+			recorder.setMonitorMode(AudioRecorder::MonitorMode::WhileRecording);
+			recorder.setCountInBars(0);
+			recorder.setRecordingMode(AudioRecorder::RecordingMode::Standalone);
+			QVERIFY(recorder.startRecording());
+			// Trigger another audio period while monitor handle is active
+			std::vector<float> tone(512 * 2, 0.2f);
+			recorder.pushCapturedFrames(tone.data(), 512, 2, 44100);
+			recorder.processCapturedData();
+			// Destroy recorder while recording/monitoring is active
+		}
+		// Ensure audio engine can keep rendering cleanly after recorder teardown
+		QTest::qWait(40);
+	}
+
+	void postProcessSilenceTrimPreservesMiddleSignal()
+	{
+		// Regression for std::vector::assign self-iterator UB in postProcessBuffer()
+		std::vector<SampleFrame> frames(4410, SampleFrame{0.f, 0.f});
+		for (std::size_t i = 2000; i < 2400; ++i)
+		{
+			frames[i] = SampleFrame{0.5f, -0.5f};
+		}
+		AudioRecorder::postProcessBuffer(frames, 44100, 0.0, true, false);
+		QVERIFY(!frames.empty());
+		QVERIFY(frames.size() < 4410);
+		float peak = 0.f;
+		for (const auto& f : frames) { peak = std::max(peak, std::max(std::abs(f.left()), std::abs(f.right()))); }
+		QVERIFY(peak >= 0.49f);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioRecorderTest)

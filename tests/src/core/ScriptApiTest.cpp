@@ -357,6 +357,46 @@ private slots:
 		server->stop();
 		QVERIFY(!QFile::exists(scripting::ScriptServer::connectionFile()));
 	}
+
+	void clipSetStepsOnSongClipDoesNotHang()
+	{
+		call("song.new", {{"empty", true}});
+		const auto track = call("song.add_track", {{"instrument", "tripleoscillator"}}).toObject();
+		const auto clip = call("track.add_clip", {{"id", track["id"]}, {"start", 0}, {"length", 4}}).toObject();
+		// Previously hung forever on Song Editor clips because MidiClip::addSteps() does not grow their length
+		const auto updated = call("clip.set_steps", {{"id", clip["id"]}, {"on", QJsonArray{0, 16, 24}}, {"steps", 32}}).toObject();
+		QVERIFY(updated["length"].toDouble() >= 8.0);
+	}
+
+	void effectDeleteThenMoveDoesNotCrash()
+	{
+		call("song.new", {{"empty", true}});
+		const auto fx = call("mixer.add_effect", {{"index", 0}, {"plugin", "amplifier"}}).toObject();
+		QVERIFY(fx["id"].toInt() > 0);
+		call("effect.delete", {{"id", fx["id"]}});
+		// Before DeferredDelete runs, calling effect.move on the removed effect must not crash
+		call("effect.move", {{"id", fx["id"]}, {"direction", "up"}});
+		call("effect.move", {{"id", fx["id"]}, {"direction", "down"}});
+	}
+
+	void exportMidiSkipsNonInstrumentPatternTracksAndNullInstruments()
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		call("song.new", {{"empty", true}});
+
+		// PatternStore supports SampleTrack; MidiExport must not throw std::bad_cast
+		auto* patternSample = Track::create(Track::Type::Sample, Engine::patternStore());
+		QVERIFY(patternSample != nullptr);
+		// InstrumentTrack with no loaded instrument must not null-dereference
+		auto* emptyInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		QVERIFY(emptyInst != nullptr);
+		QCOMPARE(emptyInst->instrument(), nullptr);
+
+		const auto midiPath = std::filesystem::path(dir.filePath("out.mid").toStdString());
+		Engine::getSong()->exportProjectMidi(midiPath);
+		QVERIFY(QFileInfo::exists(dir.filePath("out.mid")));
+	}
 };
 
 QTEST_GUILESS_MAIN(ScriptApiTest)

@@ -382,6 +382,8 @@ void AutomationClip::removeNodes(const int tick0, const int tick1)
 
 void AutomationClip::resetNodes(const int tick0, const int tick1)
 {
+	QMutexLocker m(&m_clipMutex);
+
 	if (tick0 == tick1)
 	{
 		auto it = m_timeMap.find(TimePos(tick0));
@@ -403,6 +405,8 @@ void AutomationClip::resetNodes(const int tick0, const int tick1)
 
 void AutomationClip::resetTangents(const int tick0, const int tick1)
 {
+	QMutexLocker m(&m_clipMutex);
+
 	if (tick0 == tick1)
 	{
 		auto it = m_timeMap.find(TimePos(tick0));
@@ -754,9 +758,12 @@ float *AutomationClip::valuesAfter( const TimePos & _time ) const
 	QMutexLocker m(&m_clipMutex);
 
 	timeMap::const_iterator v = m_timeMap.lowerBound(_time);
+	if (v == m_timeMap.end())
+	{
+		return nullptr;
+	}
 	auto const nv = std::next(v);
-
-	if (v == m_timeMap.end() || nv == m_timeMap.end())
+	if (nv == m_timeMap.end())
 	{
 		return nullptr;
 	}
@@ -942,7 +949,9 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 	// we will generate the tangents
 	bool shouldGenerateTangents = false;
 
-	clear();
+	m_timeMap.clear();
+	m_oldTimeMap.clear();
+	m_dragging = false;
 	m_idsToResolve.clear();
 
 	movePosition( _this.attribute( "pos" ).toInt() );
@@ -1213,15 +1222,19 @@ void AutomationClip::objectDestroyed( jo_id_t _id )
 	// clip of the destroyed object
 	m_idsToResolve.push_back(_id);
 
-	for (auto objIt = m_objects.begin(); objIt != m_objects.end(); objIt++)
+	for (auto objIt = m_objects.begin(); objIt != m_objects.end(); )
 	{
-		Q_ASSERT( !(*objIt).isNull() );
-		if( (*objIt)->id() == _id )
+		if ((*objIt).isNull())
 		{
-			//Assign to objIt so that this loop work even break; is removed.
-			objIt = m_objects.erase( objIt );
+			objIt = m_objects.erase(objIt);
+			continue;
+		}
+		if ((*objIt)->id() == _id)
+		{
+			objIt = m_objects.erase(objIt);
 			break;
 		}
+		++objIt;
 	}
 
 	emit dataChanged();

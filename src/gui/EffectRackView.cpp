@@ -143,8 +143,10 @@ void EffectRackView::moveDown( EffectView* view )
 
 void EffectRackView::deletePlugin( EffectView* view )
 {
+	auto it = std::find( m_effectViews.begin(), m_effectViews.end(), view );
+	if (it == m_effectViews.end()) { return; }
 	Effect * e = view->effect();
-	m_effectViews.erase( std::find( m_effectViews.begin(), m_effectViews.end(), view ) );
+	m_effectViews.erase( it );
 	delete view;
 	fxChain()->removeEffect( e );
 	e->deleteLater();

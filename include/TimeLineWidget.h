@@ -149,8 +149,9 @@ public:
 
 	inline int markerX( const TimePos & _t ) const
 	{
-		return m_xOffset + static_cast<int>( ( _t - m_begin ) *
-					m_ppb / TimePos::ticksPerBar() );
+		const double raw = m_xOffset + static_cast<double>(_t.getTicks() - m_begin.getTicks())
+			* m_ppb / TimePos::ticksPerBar();
+		return static_cast<int>(std::clamp(raw, -1000000.0, 1000000.0));
 	}
 
 	Timeline* timeline()

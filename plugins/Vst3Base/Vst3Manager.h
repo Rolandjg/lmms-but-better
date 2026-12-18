@@ -30,6 +30,7 @@
 #include <QString>
 #include <QStringList>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "pluginterfaces/base/funknown.h"
@@ -63,12 +64,12 @@ public:
 	//! Directories that are searched for .vst3 bundles
 	static QStringList searchPaths();
 
-	//! All discovered classes; scans on first call
-	const std::vector<Vst3ClassInfo>& classes();
+	//! All discovered classes; scans on first call (returned by value for thread safety)
+	std::vector<Vst3ClassInfo> classes();
 
 	//! Find a class by its uid; optionally checks @p fileHint first when the
-	//! uid is not in the registry (e.g. plugin dir changed). May return nullptr.
-	const Vst3ClassInfo* findByUid(const QString& uid, const QString& fileHint = QString());
+	//! uid is not in the registry (e.g. plugin dir changed).
+	std::optional<Vst3ClassInfo> findByUid(const QString& uid, const QString& fileHint = QString());
 
 	//! All audio effect classes inside the module at @p path (scans the
 	//! module and adds it to the registry if needed)
