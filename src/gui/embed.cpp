@@ -223,7 +223,8 @@ public:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 	auto scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State state, qreal scale) -> QPixmap override
 	{
-		return renderIcon(size, mode, scale);
+		// Qt 6 passes a device-independent size here (its default implementation calls pixmap(size * scale))
+		return renderIcon(QSize{qRound(size.width() * scale), qRound(size.height() * scale)}, mode, scale);
 	}
 #endif
 
