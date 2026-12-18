@@ -109,7 +109,7 @@ int LMMS_EXPORT compressbands(const float * _absspec_buffer, float * _compressed
 /**	Global mutex protecting FFTW3 planner calls (fftwf_plan_* / fftwf_destroy_plan),
  *	which mutate shared global planner state and are not thread-safe.
  */
-std::mutex& LMMS_EXPORT fftwPlannerMutex();
+LMMS_EXPORT std::mutex& fftwPlannerMutex();
 
 
 } // namespace lmms

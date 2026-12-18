@@ -2262,14 +2262,24 @@ void InlineAutomationOverlay::mousePressEvent(QMouseEvent* me)
 		}
 
 		const auto existingNode = nodeAt(pos);
-		const auto seg = existingNode ? std::nullopt : segmentAt(pos, false);
-		const bool hitHandle = seg && isOnCurveHandle(pos, *seg);
+		// A plain struct plus flag rather than std::optional: GCC falsely warns its fields may be used uninitialized
+		SegmentInfo segInfo;
+		bool hasSeg = false;
+		if (!existingNode)
+		{
+			if (const auto found = segmentAt(pos, false))
+			{
+				segInfo = *found;
+				hasSeg = true;
+			}
+		}
+		const bool hitHandle = hasSeg && isOnCurveHandle(pos, segInfo);
 		const bool inSelBand = isInSelectionBand(pos);
 		const bool prioritySel = inSelBand && (pos.y() <= 8 || ((me->modifiers() & Qt::AltModifier) != 0));
 		const bool onCurve = !existingNode && !hitHandle && !prioritySel && isOnCurve(pos);
 		const bool inSel = !existingNode && !hitHandle && (prioritySel || (!onCurve && inSelBand));
-		const bool altBend = !existingNode && !inSel && (me->modifiers() & Qt::AltModifier) && seg && seg->bendable;
-		const bool ctrlSegShift = !existingNode && !hitHandle && (me->modifiers() & Qt::ControlModifier) && seg;
+		const bool altBend = !existingNode && !inSel && (me->modifiers() & Qt::AltModifier) && hasSeg && segInfo.bendable;
+		const bool ctrlSegShift = !existingNode && !hitHandle && (me->modifiers() & Qt::ControlModifier) && hasSeg;
 
 		// 2. Per-segment curve bending (drag midpoint diamond handle OR Alt+drag segment)
 		if (hitHandle || altBend)
@@ -2279,9 +2289,9 @@ void InlineAutomationOverlay::mousePressEvent(QMouseEvent* me)
 				clip->addJournalCheckPoint();
 				m_dragMode = DragMode::CurveBend;
 				m_dragClip = clip;
-				m_bendStartTick = seg->startTick;
-				m_bendEndTick = seg->endTick;
-				m_bendStartCurve = seg->currentCurve;
+				m_bendStartTick = segInfo.startTick;
+				m_bendEndTick = segInfo.endTick;
+				m_bendStartCurve = segInfo.currentCurve;
 				m_bendStartY = static_cast<float>(pos.y());
 				m_fineModeActive = (me->modifiers() & Qt::ShiftModifier) != 0;
 				setCursor(Qt::SizeVerCursor);
@@ -2298,15 +2308,15 @@ void InlineAutomationOverlay::mousePressEvent(QMouseEvent* me)
 			if (AutomationClip* clip = activeClip())
 			{
 				const auto& tm = clip->getTimeMap();
-				const auto sIt = tm.constFind(seg->startTick);
-				const auto eIt = tm.constFind(seg->endTick);
+				const auto sIt = tm.constFind(segInfo.startTick);
+				const auto eIt = tm.constFind(segInfo.endTick);
 				if (sIt != tm.constEnd() && eIt != tm.constEnd())
 				{
 					clip->addJournalCheckPoint();
 					m_dragMode = DragMode::SegmentShift;
 					m_dragClip = clip;
-					m_segStartTick = seg->startTick;
-					m_segEndTick = seg->endTick;
+					m_segStartTick = segInfo.startTick;
+					m_segEndTick = segInfo.endTick;
 					m_segStartY = static_cast<float>(pos.y());
 					m_segOrigStartIn = INVAL(sIt);
 					m_segOrigStartOut = OUTVAL(sIt);

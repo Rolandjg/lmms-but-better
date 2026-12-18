@@ -8,6 +8,7 @@
 #include <QPixmapCache>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QWindow>
 
 #include "embed.h"
 
@@ -45,8 +46,13 @@ private slots:
 		const QIcon icon = lmms::embed::getIcon("test_square");
 		QVERIFY(!icon.isNull());
 
+		// Ask for pixmaps for a window on the 2x screen. QIcon::pixmap(QSize) alone uses the app-wide device
+		// pixel ratio, which some environments (such as CI runners) report as 1 even with a 2x primary screen.
+		QWindow window;
+		QCOMPARE(window.devicePixelRatio(), 2.0);
+
 		// Request exact natural size (20x20 logical -> 40x40 physical)
-		const QPixmap exactPm = icon.pixmap(QSize(20, 20));
+		const QPixmap exactPm = icon.pixmap(&window, QSize(20, 20));
 		QCOMPARE(exactPm.size(), QSize(40, 40));
 		QCOMPARE(exactPm.devicePixelRatio(), 2.0);
 		const QImage exactImg = exactPm.toImage();
@@ -57,7 +63,7 @@ private slots:
 
 		// Request a larger slot (24x24 logical -> 48x48 physical):
 		// 40x40 artwork should be centered at [4..43, 4..43].
-		const QPixmap paddedPm = icon.pixmap(QSize(24, 24));
+		const QPixmap paddedPm = icon.pixmap(&window, QSize(24, 24));
 		QCOMPARE(paddedPm.size(), QSize(48, 48));
 		QCOMPARE(paddedPm.devicePixelRatio(), 2.0);
 		const QImage paddedImg = paddedPm.toImage();
