@@ -51,6 +51,8 @@ public:
 									const QString &filter = QString(),
 									QString *selectedFilter = 0);
 	static QString openAudioFile(const QString& previousFile = "");
+	//! Like openAudioFile(), but returns every selected file. Starts in @p directory if given.
+	static QStringList openAudioFiles(const QString& directory = "");
 	static QString openWaveformFile(const QString& previousFile = "");
 	void clearSelection();
 };

@@ -213,7 +213,9 @@ void SlicerTView::dropEvent(QDropEvent* de)
 	else if (type == QString("clip_%1").arg(static_cast<int>(Track::Type::Sample)))
 	{
 		DataFile dataFile(value.toUtf8());
-		m_slicerTParent->updateFile(dataFile.content().firstChild().toElement().attribute("src"));
+		const auto clip = dataFile.content().firstChildElement("clips").firstChildElement("clip")
+			.firstChildElement("sampleclip");
+		if (const auto src = clip.attribute("src"); !src.isEmpty()) { m_slicerTParent->updateFile(src); }
 		de->accept();
 		return;
 	}

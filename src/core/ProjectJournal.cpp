@@ -55,6 +55,14 @@ ProjectJournal::ProjectJournal() :
 
 void ProjectJournal::undo()
 {
+	restore(m_undoCheckPoints, m_redoCheckPoints);
+}
+
+
+
+
+void ProjectJournal::restore(CheckPointStack& from, CheckPointStack& to)
+{
 	if (m_restoring) { return; }
 	m_restoring = true;
 	struct RestoreGuard
@@ -71,16 +79,17 @@ void ProjectJournal::undo()
 		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 	}
 
-	while( !m_undoCheckPoints.isEmpty() )
+	int group = 0;
+	while( !from.isEmpty() && ( group == 0 || from.top().group == group ) )
 	{
-		CheckPoint c = m_undoCheckPoints.pop();
+		CheckPoint c = from.pop();
 		JournallingObject *jo = m_joIDs.value(c.joID, nullptr);
 
 		if( jo )
 		{
 			DataFile curState( DataFile::Type::JournalData );
 			jo->saveState( curState, curState.content() );
-			m_redoCheckPoints.push( CheckPoint( c.joID, curState ) );
+			to.push( CheckPoint( c.joID, curState, c.group ) );
 
 			bool prev = isJournalling();
 			setJournalling( false );
@@ -96,7 +105,8 @@ void ProjectJournal::undo()
 			{
 				AutomationClip::resolveAllIDs();
 			}
-			break;
+			if (c.group == 0) { break; }
+			group = c.group;
 		}
 	}
 
@@ -110,53 +120,21 @@ void ProjectJournal::undo()
 
 void ProjectJournal::redo()
 {
-	if (m_restoring) { return; }
-	m_restoring = true;
-	struct RestoreGuard
-	{
-		bool& flag;
-		~RestoreGuard() { flag = false; }
-	} guard{m_restoring};
-
-	if (QCoreApplication::instance())
-	{
-		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-	}
-
-	while( !m_redoCheckPoints.isEmpty() )
-	{
-		CheckPoint c = m_redoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs.value(c.joID, nullptr);
-
-		if( jo )
-		{
-			DataFile curState( DataFile::Type::JournalData );
-			jo->saveState( curState, curState.content() );
-			m_undoCheckPoints.push( CheckPoint( c.joID, curState ) );
-
-			bool prev = isJournalling();
-			setJournalling( false );
-			jo->restoreState( c.data.content().firstChildElement() );
-			setJournalling( prev );
-			if (auto* song = Engine::getSong())
-			{
-				song->setModified();
-			}
-
-			// loading AutomationClip connections correctly
-			if (!c.data.content().elementsByTagName("automationclip").isEmpty())
-			{
-				AutomationClip::resolveAllIDs();
-			}
-			break;
-		}
-	}
-
-	if (QCoreApplication::instance())
-	{
-		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-	}
+	restore(m_redoCheckPoints, m_undoCheckPoints);
 }
+
+
+void ProjectJournal::beginGroup()
+{
+	if (m_groupDepth++ == 0) { ++m_lastGroup; }
+}
+
+
+void ProjectJournal::endGroup()
+{
+	--m_groupDepth;
+}
+
 
 bool ProjectJournal::canUndo() const
 {
@@ -179,7 +157,7 @@ void ProjectJournal::addJournalCheckPoint( JournallingObject *jo )
 		DataFile dataFile( DataFile::Type::JournalData );
 		jo->saveState( dataFile, dataFile.content() );
 
-		m_undoCheckPoints.push( CheckPoint( jo->id(), dataFile ) );
+		m_undoCheckPoints.push( CheckPoint( jo->id(), dataFile, m_groupDepth > 0 ? m_lastGroup : 0 ) );
 		if( m_undoCheckPoints.size() > MAX_UNDO_STATES )
 		{
 			m_undoCheckPoints.remove( 0, m_undoCheckPoints.size() - MAX_UNDO_STATES );

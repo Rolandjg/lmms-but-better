@@ -44,9 +44,9 @@ InstrumentView::InstrumentView( Instrument * _Instrument, QWidget * _parent ) :
 
 InstrumentView::~InstrumentView()
 {
-	if( instrumentTrackWindow() )
+	if (auto window = instrumentTrackWindow())
 	{
-		instrumentTrackWindow()->m_instrumentView = nullptr;
+		window->m_instrumentView = nullptr;
 	}
 }
 
@@ -58,7 +58,8 @@ void InstrumentView::setModel( Model * _model, bool )
 	if( dynamic_cast<Instrument *>( _model ) != nullptr )
 	{
 		ModelView::setModel( _model );
-		instrumentTrackWindow()->setWindowIcon(model()->logo()->icon());
+		// Views of instruments inside other instruments are not directly in a window
+		if (auto window = instrumentTrackWindow()) { window->setWindowIcon(model()->logo()->icon()); }
 		connect( model(), SIGNAL(destroyed(QObject*)), this, SLOT(close()));
 	}
 }

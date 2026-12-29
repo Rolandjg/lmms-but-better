@@ -34,9 +34,11 @@ set(LMMS_TESTS
 	src/gui/MixerChannelLcdSpinBoxTest.cpp
 	src/gui/CommandPaletteTest.cpp
 	src/gui/MidiCaptureTest.cpp
+	src/gui/MidiClipInstanceTest.cpp
 	src/gui/BounceFreezeTest.cpp
 	src/gui/ScriptConsoleTest.cpp
 	src/gui/AudioFileProcessorViewTest.cpp
+	src/gui/GopherTest.cpp
 	src/gui/DetuneViewTest.cpp
 	src/gui/FormantShifterViewTest.cpp
 	src/gui/InstrumentWindowTabsTest.cpp
@@ -46,6 +48,8 @@ set(LMMS_TESTS
 	src/gui/InlineAutomationTest.cpp
 	src/gui/SongEditorShortcutsTest.cpp
 	src/gui/SampleClipZoomSlipTest.cpp
+	src/gui/NewProjectTest.cpp
+	src/gui/SampleEditorTest.cpp
 	src/gui/SampleMapWindowTest.cpp
 	src/gui/AudioRecorderWindowTest.cpp
 	src/gui/TrackQuickActionsTest.cpp
@@ -119,6 +123,14 @@ set_tests_properties(AudioFileProcessorViewTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
 
+if(TARGET gopher)
+	add_dependencies(GopherTest gopher)
+endif()
+set_target_properties(GopherTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(GopherTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
 set_target_properties(InstrumentWindowTabsTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(InstrumentWindowTabsTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
@@ -128,6 +140,11 @@ set_target_properties(MidiCaptureTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(MidiCaptureTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 60)
+
+set_target_properties(MidiClipInstanceTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(MidiClipInstanceTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 90)
 
 set_target_properties(ScriptApiTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(ScriptApiTest PROPERTIES
@@ -275,6 +292,16 @@ set_target_properties(RapidUndoRedoTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(RapidUndoRedoTest PROPERTIES
 	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
 	TIMEOUT 90)
+
+set_target_properties(NewProjectTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(NewProjectTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
+
+set_target_properties(SampleEditorTest PROPERTIES ENABLE_EXPORTS ON)
+set_tests_properties(SampleEditorTest PROPERTIES
+	ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LMMS_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;LMMS_DATA_DIR=${CMAKE_SOURCE_DIR}/data"
+	TIMEOUT 60)
 
 set_target_properties(SampleMapWindowTest PROPERTIES ENABLE_EXPORTS ON)
 set_tests_properties(SampleMapWindowTest PROPERTIES

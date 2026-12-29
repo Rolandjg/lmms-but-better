@@ -123,6 +123,13 @@ public:
 		return m_released && framesLeft() <= 0;
 	}
 
+	//! End the release phase early. For instruments whose release time is only an upper bound
+	//! (e.g. one-shot samples), called from playNote() once a released note has gone silent.
+	void endRelease()
+	{
+		if (m_released && m_framesBeforeRelease == 0) { m_releaseFramesDone = m_releaseFramesToDo; }
+	}
+
 	/*! Returns number of frames left for playback */
 	f_cnt_t framesLeft() const;
 

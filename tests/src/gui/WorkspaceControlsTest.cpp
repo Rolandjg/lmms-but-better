@@ -1,10 +1,16 @@
 /* Copyright (c) 2026 LMMS developers. SPDX-License-Identifier: GPL-2.0-or-later */
 #include <QtTest>
 #include <QLabel>
+#include <QMainWindow>
 #include <QMdiArea>
 #include <QMdiSubWindow>
+#include <QMenu>
+#include <QMenuBar>
+#include <QPushButton>
 
 #include "ControlAccessibility.h"
+#include "LmmsStyle.h"
+#include "SubWindow.h"
 #include "TilingWindowManager.h"
 #include "WheelAccumulator.h"
 
@@ -115,6 +121,129 @@ private slots:
 		manager.setEnabled(false);
 		manager.setEnabled(true);
 		check();
+	}
+
+	void maximizedWindowKeepsItsButtons()
+	{
+		// The style decides whether a maximized window keeps its title bar
+		LmmsStyle::s_palette = new QPalette(QApplication::palette());
+		QApplication::setStyle(new LmmsStyle);
+
+		QMainWindow main;
+		main.menuBar()->addMenu("File");
+		auto area = new QMdiArea;
+		main.setCentralWidget(area);
+		main.resize(1000, 700);
+		main.show();
+		auto window = addWindow(area);
+		const auto normalGeometry = window->geometry();
+
+		const auto button = [&](const QString& name) -> QPushButton*
+		{
+			for (auto b : window->findChildren<QPushButton*>(QString{}, Qt::FindDirectChildrenOnly))
+			{
+				if (b->toolTip() == name) { return b; }
+			}
+			return nullptr;
+		};
+		const auto close = button("Close"), maximize = button("Maximize");
+		const auto restore = button("Restore"), detach = button("Detach");
+		QVERIFY(close && maximize && restore && detach);
+
+		maximize->click();
+		QVERIFY(window->isMaximized());
+		QVERIFY(window->contentsMargins().top() > 0);
+		QVERIFY(close->isVisible() && restore->isVisible() && detach->isVisible());
+		QVERIFY(!maximize->isVisible());
+		QCOMPARE(close->geometry().right(), window->width() - 4);
+		QCOMPARE(restore->x(), close->x() - 18);
+		QCOMPARE(detach->x(), restore->x() - 18);
+		QVERIFY(!close->geometry().intersects(window->widget()->geometry()));
+
+		restore->click();
+		QVERIFY(!window->isMaximized());
+		QCOMPARE(window->geometry(), normalGeometry);
+		QVERIFY(close->isVisible() && maximize->isVisible() && detach->isVisible());
+		QVERIFY(!restore->isVisible());
+
+		maximize->click();
+		detach->click();
+		QVERIFY(window->isDetached());
+		window->attach();
+		QVERIFY(!window->isDetached());
+		QVERIFY(!window->isMaximized());
+		QVERIFY(window->isVisible());
+	}
+
+	void staysOnBottom()
+	{
+		QMdiArea area;
+		area.resize(1000, 700);
+		area.show();
+		auto a = addWindow(&area), b = addWindow(&area), c = addWindow(&area);
+		using Order = QList<QMdiSubWindow*>;
+		const auto order = [&] { return area.subWindowList(QMdiArea::StackingOrder); };
+		const auto action = [](SubWindow* window, const QString& text) -> QAction*
+		{
+			for (auto act : window->systemMenu()->actions())
+			{
+				if (act->text().remove('&') == text) { return act; }
+			}
+			return nullptr;
+		};
+		const auto top = action(c, "Stay on Top"), bottom = action(c, "Stay on Bottom");
+		QVERIFY(top && bottom);
+
+		bottom->trigger();
+		QVERIFY(c->staysOnBottom());
+		QCOMPARE(order(), (Order{c, a, b}));
+		area.setActiveSubWindow(a);
+		area.setActiveSubWindow(c);
+		c->raise();
+		QCOMPARE(order(), (Order{c, b, a}));
+		a->lower();
+		QCOMPARE(order(), (Order{c, a, b}));
+
+		// Several bottom windows can be reordered among themselves
+		b->setStaysOnBottom(true);
+		QCOMPARE(order().last(), a);
+		c->raise();
+		QCOMPARE(order(), (Order{b, c, a}));
+		b->setStaysOnBottom(false);
+		b->raise();
+
+		top->trigger();
+		QVERIFY(top->isChecked() && !bottom->isChecked() && !c->staysOnBottom());
+		QCOMPARE(order().last(), c);
+		bottom->trigger();
+		QVERIFY(!top->isChecked() && bottom->isChecked() && c->staysOnBottom());
+		QVERIFY(!(c->windowFlags() & Qt::WindowStaysOnTopHint));
+		QCOMPARE(order().first(), c);
+
+		// Would be stuck behind the main window
+		c->detach();
+		QVERIFY(!(c->widget()->windowFlags() & Qt::WindowStaysOnBottomHint));
+		c->attach();
+		QVERIFY(c->staysOnBottom());
+		QCOMPARE(order().first(), c);
+
+		bottom->trigger();
+		QVERIFY(!c->staysOnBottom());
+		c->raise();
+		QCOMPARE(order().last(), c);
+	}
+
+private:
+	static SubWindow* addWindow(QMdiArea* area)
+	{
+		auto window = new SubWindow(area->viewport());
+		area->addSubWindow(window);
+		auto content = new QWidget;
+		content->setMinimumSize(100, 80);
+		window->setWidget(content);
+		window->resize(300, 200);
+		window->show();
+		return window;
 	}
 };
 

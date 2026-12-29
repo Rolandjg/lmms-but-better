@@ -30,11 +30,14 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
+#include <QAction>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLayout>
 #include <QMdiArea>
+#include <QMenu>
 #include <QMetaMethod>
 #include <QMouseEvent>
 #include <QMoveEvent>
@@ -309,6 +312,8 @@ SubWindow::SubWindow(QWidget* parent, Qt::WindowFlags windowFlags)
 	// Disable the minimize button and make sure that the custom window hint is set
 	setWindowFlags((this->windowFlags() & ~Qt::WindowMinimizeButtonHint) | Qt::CustomizeWindowHint);
 
+	addStayOnBottomAction();
+
 	connect(mdiArea(), &QMdiArea::subWindowActivated, this, &SubWindow::focusChanged);
 
 	// One filter serves every subwindow. It has to see events before the window's children do, since those
@@ -383,9 +388,8 @@ Qt::Edges SubWindow::resizeEdgesAt(const QPoint& pos) const
 
 void SubWindow::paintEvent( QPaintEvent * )
 {
-	// Don't paint any of the other stuff if the sub window is maximized
-	// so that only its child content is painted.
-	if (isMaximized()) { return; }
+	// Without a title bar, the child content covers the whole window
+	if (!hasTitleBar()) { return; }
 
 	QPainter p( this );
 	QRect rect( 0, 0, width(), m_titleBarHeight );
@@ -424,10 +428,107 @@ void SubWindow::changeEvent( QEvent *event )
 {
 	QMdiSubWindow::changeEvent( event );
 
-	if( event->type() == QEvent::WindowTitleChange )
+	if (event->type() == QEvent::WindowTitleChange || event->type() == QEvent::WindowStateChange)
 	{
 		adjustTitleBar();
 	}
+}
+
+
+
+
+bool SubWindow::event(QEvent* event)
+{
+	const bool result = QMdiSubWindow::event(event);
+	if (event->type() == QEvent::ZOrderChange) { lowerBottomWindows(); }
+	return result;
+}
+
+
+
+
+void SubWindow::addStayOnBottomAction()
+{
+	const auto menu = systemMenu();
+	if (!menu) { return; }
+
+	// Qt doesn't give access to its "Stay on Top" action, but it's the only checkable one in the menu
+	const auto actions = menu->actions();
+	const auto it = std::find_if(actions.begin(), actions.end(), [](const QAction* a) { return a->isCheckable(); });
+	QAction* before = nullptr;
+	if (it != actions.end())
+	{
+		m_stayOnTopAction = *it;
+		if (const auto next = it + 1; next != actions.end()) { before = *next; }
+		connect(m_stayOnTopAction, &QAction::triggered, this, [this](bool on) {
+			if (on) { setStaysOnBottom(false); }
+		});
+	}
+
+	m_stayOnBottomAction = new QAction(tr("Stay on &Bottom"), menu);
+	m_stayOnBottomAction->setCheckable(true);
+	connect(m_stayOnBottomAction, &QAction::triggered, this, &SubWindow::setStaysOnBottom);
+	menu->insertAction(before, m_stayOnBottomAction);
+}
+
+
+
+
+bool SubWindow::staysOnBottom() const
+{
+	// "Stay on Top" wins during the moment both are set while switching over
+	return (windowFlags() & Qt::WindowStaysOnBottomHint) && !(windowFlags() & Qt::WindowStaysOnTopHint);
+}
+
+
+
+
+void SubWindow::setStaysOnBottom(bool on)
+{
+	if (m_stayOnBottomAction) { m_stayOnBottomAction->setChecked(on); }
+
+	auto flags = windowFlags();
+	flags.setFlag(Qt::WindowStaysOnBottomHint, on);
+	if (on)
+	{
+		flags &= ~Qt::WindowStaysOnTopHint;
+		if (m_stayOnTopAction) { m_stayOnTopAction->setChecked(false); }
+	}
+	if (flags == windowFlags()) { return; }
+
+	setWindowFlags(flags);
+	if (on) { lowerBottomWindows(); }
+}
+
+
+
+
+void SubWindow::lowerBottomWindows()
+{
+	// Lowering a window changes the stacking order, which gets us called again
+	static bool s_lowering = false;
+	if (s_lowering || !parentWidget()) { return; }
+
+	// Children are ordered from the bottom up
+	std::vector<SubWindow*> bottomWindows;
+	bool otherBelow = false;
+	bool misplaced = false;
+	for (const auto child : parentWidget()->children())
+	{
+		const auto sub = qobject_cast<SubWindow*>(child);
+		if (sub && sub->staysOnBottom())
+		{
+			bottomWindows.push_back(sub);
+			misplaced |= otherBelow;
+		}
+		else if (qobject_cast<QMdiSubWindow*>(child)) { otherBelow = true; }
+	}
+	if (!misplaced) { return; }
+
+	// Topmost first, so they keep their order among themselves
+	s_lowering = true;
+	for (auto it = bottomWindows.rbegin(); it != bottomWindows.rend(); ++it) { (*it)->lower(); }
+	s_lowering = false;
 }
 
 
@@ -574,6 +675,9 @@ void SubWindow::detach()
 {
 	if (!isDetachable() || isDetached()) { return; }
 
+	// Detach at the normal size, so the window also comes back as a normal one when it's attached again
+	if (isMaximized()) { setWindowState(windowState() & ~Qt::WindowMaximized); }
+
 	const auto pos = mapToGlobal(widget()->pos());
 	const bool shown = isVisible();
 
@@ -581,6 +685,8 @@ void SubWindow::detach()
 	flags |= Qt::Window;
 	flags &= ~Qt::SubWindow;
 	flags |= Qt::WindowMinimizeButtonHint;
+	// This is about the order inside the workspace. A detached window would get stuck behind the main window.
+	flags &= ~Qt::WindowStaysOnBottomHint;
 
 	hide();
 	widget()->setWindowFlags(flags);
@@ -690,22 +796,29 @@ void SubWindow::moveEvent( QMoveEvent * event )
 
 
 
+bool SubWindow::hasTitleBar() const
+{
+	// QMdiSubWindow reserves the space for the title bar with the top margin
+	return !isMaximized() || contentsMargins().top() > 0;
+}
+
+
+
+
 void SubWindow::adjustTitleBar()
 {
-	// Don't show the title or any button if the sub window is maximized. Otherwise they
+	// Don't show the title or any button if there's no title bar. Otherwise they
 	// might show up behind the actual maximized content of the child widget.
-	if (isMaximized())
+	if (!hasTitleBar())
 	{
 		m_closeBtn->hide();
 		m_maximizeBtn->hide();
 		m_restoreBtn->hide();
+		m_detachBtn->hide();
 		m_windowTitle->hide();
 
 		return;
 	}
-
-	// The sub window is not maximized, i.e. the title must be shown
-	// as well as some buttons.
 
 	// Title adjustments
 	m_windowTitle->show();
@@ -734,22 +847,20 @@ void SubWindow::adjustTitleBar()
 
 	// here we ask: is the Subwindow maximizable and
 	// then we set the buttons and show them if needed
-	if( windowFlags() & Qt::WindowMaximizeButtonHint )
+	if ((windowFlags() & Qt::WindowMaximizeButtonHint) && !isMaximized())
 	{
 		buttonBarWidth = buttonBarWidth + m_buttonSize.width() + buttonGap;
 		m_maximizeBtn->move(buttonPos);
-		m_restoreBtn->move(buttonPos);
-		if (!isMaximized())
-		{
-			m_maximizeBtn->show();
-			buttonPos -= buttonStep;
-		}
+		m_maximizeBtn->show();
+		buttonPos -= buttonStep;
 	}
 
-	// we're keeping the restore button around if we open projects
-	// from older versions that have saved minimized windows
-	if (isMinimized())
+	// A maximized window gets the restore button in place of the maximize button. Minimized windows
+	// can still come from projects saved by older versions.
+	if (isMaximized() || isMinimized())
 	{
+		buttonBarWidth = buttonBarWidth + m_buttonSize.width() + buttonGap;
+		m_restoreBtn->move(buttonPos);
 		m_restoreBtn->show();
 		buttonPos -= buttonStep;
 	}

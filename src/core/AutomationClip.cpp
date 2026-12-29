@@ -29,7 +29,9 @@
 #include <cmath>
 #include <utility>
 
+#include "AudioEngine.h"
 #include "AutomationNode.h"
+#include "Engine.h"
 #include "FunctionGenerator.h"
 #include "AutomationClipView.h"
 #include "AutomationTrack.h"
@@ -43,6 +45,19 @@
 
 namespace lmms
 {
+
+namespace
+{
+
+//! Blocks audio processing, unless the audio engine is already gone (see Engine::destroy()).
+//! To avoid deadlocks, this must never be called while a clip's mutex is locked.
+AudioEngine::RequestChangesGuard changesGuard()
+{
+	auto* audioEngine = Engine::audioEngine();
+	return audioEngine ? audioEngine->requestChangesGuard() : AudioEngine::RequestChangesGuard{};
+}
+
+} // namespace
 
 int AutomationClip::s_quantization = 1;
 const float AutomationClip::DEFAULT_MIN_VALUE = 0;
@@ -89,9 +104,21 @@ AutomationClip::AutomationClip( const AutomationClip & _clip_to_copy ) :
 	}
 }
 
+AutomationClip* AutomationClip::clone()
+{
+	// The base constructor already adds the copy to the track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	return new AutomationClip(*this);
+}
+
+
+
+
 bool AutomationClip::addObject( AutomatableModel * _obj, bool _search_dup )
 {
 	assert(_obj != nullptr);
+	// The audio thread iterates over the objects without locking the clip
+	const auto guard = changesGuard();
 	QMutexLocker m(&m_clipMutex);
 
 	if (_search_dup && std::find(m_objects.begin(), m_objects.end(), _obj) != m_objects.end())
@@ -942,6 +969,8 @@ void AutomationClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 void AutomationClip::loadSettings( const QDomElement & _this )
 {
+	// Always lock the audio engine before the clip, like the audio thread does. Otherwise they could deadlock.
+	const auto guard = changesGuard();
 	QMutexLocker m(&m_clipMutex);
 
 	// Legacy compatibility: Previously tangents were not stored in
@@ -1214,6 +1243,8 @@ void AutomationClip::clear()
 
 void AutomationClip::objectDestroyed( jo_id_t _id )
 {
+	// The audio thread iterates over the objects without locking the clip
+	const auto guard = changesGuard();
 	QMutexLocker m(&m_clipMutex);
 
 	// TODO: distict between temporary removal (e.g. LADSPA controls

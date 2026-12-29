@@ -42,6 +42,10 @@ public:
 	}
 
 	virtual bool isResizable() const { return false; }
+
+	//! Instrument views that draw a playable keyboard themselves return true, so the instrument
+	//! window doesn't show a second one below them
+	virtual bool hasOwnKeyboard() const { return false; }
 };
 
 } // namespace lmms::gui

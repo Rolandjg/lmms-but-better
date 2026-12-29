@@ -24,6 +24,8 @@
 
 #include "TrackContentWidget.h"
 
+#include <set>
+
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QMenu>
@@ -39,8 +41,11 @@
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "InlineAutomationOverlay.h"
+#include "KeyboardShortcuts.h"
+#include "MidiClip.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
+#include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "Song.h"
 #include "SongEditor.h"
@@ -490,7 +495,8 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, QDropEvent * de )
 }
 
 
-bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, bool skipSafetyCheck )
+bool TrackContentWidget::pasteSelection(TimePos clipPos, const QMimeData* md, bool skipSafetyCheck, bool asInstances,
+	TimePos* pastedOffset)
 {
 	// For decodeKey() and decodeValue()
 	using namespace Clipboard;
@@ -503,8 +509,6 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 
 	QString type = decodeKey( md );
 	QString value = decodeValue( md );
-
-	getTrack()->addJournalCheckPoint();
 
 	// value contains XML needed to reconstruct Clips and place them
 	DataFile dataFile( value.toUtf8() );
@@ -524,6 +528,26 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 	const TrackContainer::TrackList& tracks = getTrack()->trackContainer()->tracks();
 	const auto currentTrackIt = std::find(tracks.begin(), tracks.end(), getTrack());
 	const int currentTrackIndex = currentTrackIt != tracks.end() ? std::distance(tracks.begin(), currentTrackIt) : -1;
+
+	asInstances = asInstances || metadata.attribute("asInstances").toInt();
+
+	// Undo the whole paste at once, including that the source clips became instances
+	JournalGroup journalGroup(Engine::projectJournal());
+	std::set<Track*> targetTracks;
+	for (int i = 0; i < clipNodes.length(); ++i)
+	{
+		const int trackIndex = clipNodes.item(i).toElement().attribute("trackIndex").toInt();
+		targetTracks.insert(tracks.at(trackIndex + currentTrackIndex - initialTrackIndex));
+	}
+	for (int i = 0; asInstances && i < clipNodes.length(); ++i)
+	{
+		auto source = MidiClip::findInstanceSource(clipNodes.item(i).toElement());
+		if (source && !source->isInstance() && !targetTracks.contains(source->getTrack()))
+		{
+			source->addJournalCheckPoint();
+		}
+	}
+	for (Track* track : targetTracks) { track->addJournalCheckPoint(); }
 
 	bool wasSelection = m_trackView->trackContainerView()->rubberBand()->selectedObjects().count();
 
@@ -560,6 +584,9 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 	}
 	// Fix offset if it sets the left most Clip to a negative position
 	offset = std::max(offset.getTicks(), -leftmostPos.getTicks());
+	// If we land on ourselves, offset by one snap
+	if (offset == 0 && initialTrackIndex == currentTrackIndex) { offset += TimePos::ticksPerBar() * snapSize; }
+	if (pastedOffset) { *pastedOffset = offset; }
 
 	// Restoring sample clips can mean decoding and time-stretching audio, so show progress on slow pastes,
 	// both across clips and within a clip that is being stretched
@@ -585,13 +612,14 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 
 		// The new position is the old position plus the offset.
 		TimePos pos = clipElement.attributeNode( "pos" ).value().toInt() + offset;
-		// If we land on ourselves, offset by one snap
-		TimePos shift = TimePos::ticksPerBar() * getGUI()->songEditor()->m_editor->getSnapSize();
-		if (offset == 0 && initialTrackIndex == currentTrackIndex) { pos += shift; }
 
 		Clip * clip = t->createClip( pos );
 		clip->restoreState( clipElement );
 		clip->movePosition(pos); // Because we restored the state, we need to move the Clip again.
+		if (auto midiClip = dynamic_cast<MidiClip*>(clip); midiClip && asInstances)
+		{
+			midiClip->makeInstanceOfCopied(outerClipElement);
+		}
 		if( wasSelection )
 		{
 			clip->selectViewOnCreate( true );
@@ -785,6 +813,11 @@ void TrackContentWidget::resizeEvent( QResizeEvent * resizeEvent )
 	{
 		m_inlineAutomationOverlay->setGeometry(rect());
 	}
+	if (m_trackView->trackContainerView()->fixedClips())
+	{
+		// Clips in the pattern editor are as wide as this widget
+		for (const auto& clipView : m_clipViews) { clipView->update(); }
+	}
 	QWidget::resizeEvent( resizeEvent );
 }
 
@@ -833,6 +866,14 @@ void TrackContentWidget::contextMenuEvent( QContextMenuEvent * cme )
 						tr( "Paste" ), [this, cme](){ contextMenuAction( cme, ContextMenuAction::Paste ); } );
 		// If we can't paste in the current TCW for some reason, disable the action so the user knows
 		pasteA->setEnabled( canPasteSelection( getPosition( cme->x() ), getMimeData() ) ? true : false );
+
+		if (getTrack()->type() == Track::Type::Instrument)
+		{
+			auto pasteInstance = contextMenu.addAction(embed::getIcon("edit_paste"),
+				tr("Paste as instance (%1+Shift+V)").arg(UI_CTRL_KEY),
+				[this, cme] { contextMenuAction(cme, ContextMenuAction::PasteAsInstance); });
+			pasteInstance->setEnabled(pasteA->isEnabled());
+		}
 	}
 
 	if (showInlineAuto)
@@ -858,10 +899,11 @@ void TrackContentWidget::contextMenuAction( QContextMenuEvent * cme, ContextMenu
 	switch( action )
 	{
 		case ContextMenuAction::Paste:
+		case ContextMenuAction::PasteAsInstance:
 		// Paste the selection on the TimePos of the context menu event
 		TimePos clipPos = getPosition( cme->x() );
 
-		pasteSelection( clipPos, getMimeData() );
+		pasteSelection(clipPos, getMimeData(), false, action == ContextMenuAction::PasteAsInstance);
 		break;
 	}
 }

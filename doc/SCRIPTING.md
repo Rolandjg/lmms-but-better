@@ -231,7 +231,8 @@ All clips have `name`, `start`, `length`, `end`, `muted`, `color`, `track`, and 
 | `set_steps(steps, pitch=None, velocity=100, total=None)` | Pattern-editor clips: enable 16th-note steps such as `[0, 4, 8, 12]`. |
 | `open()` | Show the clip in the piano roll (GUI only). |
 
-**`SampleClip`**: `file`, `gain`, `reversed`, `fade_in`, `fade_out` (all read/write) and
+**`SampleClip`**: `file`, `gain`, `reversed`, `fade_in`, `fade_out`, `fade_in_curve`,
+`fade_out_curve` (-1 to 1, 0 = equal power; all read/write) and
 `sample_length` (beats at the current tempo).
 
 **`AutomationClip`**: `points` (`[(beat, value), ...]`), `set_points(points, progression=None, replace=True)`,
@@ -523,7 +524,7 @@ printf '{"token":"%s"}\n{"id":1,"method":"song.info"}\n' "$TOKEN" | nc -q1 127.0
 | `clip.generate` | Fill an automation clip with a generated wave: shape or expression, cycles, amplitude / frequency graphs, low, high, … (see `AutomationClip.generate`) |
 | `clip.open` | Open a clip in its editor (piano roll / automation editor); GUI only |
 | `clip.remove_notes` | Remove notes by index (as returned by clip.notes): id, indices |
-| `clip.set` | Set name, start, length, muted, color; sample clips: gain, reversed, fade_in, fade_out, file |
+| `clip.set` | Set name, start, length, muted, color; sample clips: gain, reversed, fade_in, fade_out, fade_in_curve, fade_out_curve (-1 to 1), file |
 | `clip.set_automation` | Edit an automation clip: points [[beat, value], ...] (replace=true clears first), progression (discrete/linear/cubic), tension, target (param id to add) |
 | `clip.set_notes` | Replace all notes of a MIDI clip (same format as clip.add_notes) |
 | `clip.set_steps` | Pattern-editor clips: on (list of 16th-step indices), pitch?, velocity?, steps (total step count)? |

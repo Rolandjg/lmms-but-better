@@ -24,6 +24,9 @@
  
 #include "SampleClipView.h"
 
+#include <cmath>
+#include <limits>
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
@@ -34,9 +37,11 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QPaintEvent>
 #include <QProgressDialog>
 #include <QRegularExpression>
+#include <QSpinBox>
 #include <QWheelEvent>
 
 #include "ConfigManager.h"
@@ -50,6 +55,7 @@
 #include "lmms_math.h"
 #include "PathUtil.h"
 #include "SampleClip.h"
+#include "SampleEditorWindow.h"
 #include "SampleThumbnail.h"
 #include "Song.h"
 #include "SongEditor.h"
@@ -70,6 +76,10 @@ constexpr int HandleHitRadius = 10;
 constexpr int HandleBand = 16;
 //! The gain handle sits between the fade handles and needs room to stay clear of them
 constexpr int MinWidthForGainHandle = 4 * HandleHitRadius;
+//! Shorter fades have no room for a curve handle between the clip edge and the fade handle
+constexpr float MinFadeWidthForCurveHandle = 24.f;
+constexpr float CurveFineScale = 3.f;
+constexpr float CurveZeroDetent = 0.04f;
 constexpr float MinGainDb = -48.f;
 constexpr float MaxGainDb = 24.f;
 
@@ -123,7 +133,11 @@ void SampleClipView::updateSample()
 	if (!m_clip) { return; }
 	update();
 
-	m_sampleThumbnail = SampleThumbnail{m_clip->m_sample};
+	if (const auto buffer = m_clip->m_sample.buffer(); buffer != m_thumbnailBuffer)
+	{
+		m_sampleThumbnail = SampleThumbnail{m_clip->m_sample, !m_clip->hasSliceEffects()};
+		m_thumbnailBuffer = buffer;
+	}
 
 	// set tooltip to filename so that user can see what sample this
 	// sample-clip contains
@@ -131,8 +145,8 @@ void SampleClipView::updateSample()
 		!m_clip->m_sample.sampleFile().isEmpty()
 			? QString("%1\n%2")
 				.arg(PathUtil::toAbsolute(m_clip->m_sample.sampleFile()),
-					tr("Hold <%1> + scroll to slip sample offset").arg(UI_ALT_KEY))
-			: tr("Double-click to open sample")
+					tr("Double-click to edit the sample, hold <%1> + scroll to slip its offset").arg(UI_ALT_KEY))
+			: m_clip->m_sample.sampleSize() > 0 ? tr("Double-click to edit the sample") : tr("Double-click to open sample")
 	);
 }
 
@@ -147,6 +161,11 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 				tr( "Set/clear record" ),
 						m_clip, SLOT(toggleRecord()));*/
 
+	auto edit = cm->addAction(embed::getIcon("edit_rename"), tr("Edit sample…"), this, &SampleClipView::editSample);
+	edit->setEnabled(m_clip->m_sample.sampleSize() > 0 && !m_clip->isLiveRecording());
+	auto replace = cm->addAction(embed::getIcon("sample_file"), tr("Replace sample…"), this,
+		[this] { replaceSample(m_clip); });
+	replace->setEnabled(!m_clip->isLiveRecording());
 	cm->addAction(
 		embed::getIcon("flip_x"),
 		tr("Reverse sample"),
@@ -179,8 +198,10 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 		m_clip->addJournalCheckPoint();
 		m_clip->setFadeIn(0);
 		m_clip->setFadeOut(0);
+		m_clip->setFadeInCurve(0.f);
+		m_clip->setFadeOutCurve(0.f);
 	});
-	removeFades->setEnabled(m_clip->fadeIn() > 0 || m_clip->fadeOut() > 0);
+	removeFades->setEnabled(m_clip->fadeInTicks() > 0. || m_clip->fadeOutTicks() > 0.);
 	cm->addSeparator();
 
 	cm->addAction(
@@ -254,7 +275,7 @@ void SampleClipView::editFadesAndGain()
 	QDialog dialog(this);
 	dialog.setWindowTitle(tr("Fades and gain"));
 	auto layout = new QFormLayout(&dialog);
-	const auto beatsBox = [&](TimePos value) {
+	const auto beatsBox = [&](double value) {
 		auto box = new QDoubleSpinBox(&dialog);
 		box->setRange(0., lengthBeats);
 		box->setDecimals(2);
@@ -263,8 +284,22 @@ void SampleClipView::editFadesAndGain()
 		box->setValue(value / ticksPerBeat);
 		return box;
 	};
-	auto fadeIn = beatsBox(m_clip->fadeIn());
-	auto fadeOut = beatsBox(m_clip->fadeOut());
+	auto fadeIn = beatsBox(m_clip->fadeInTicks());
+	auto fadeOut = beatsBox(m_clip->fadeOutTicks());
+	// The boxes round, so leave alone what isn't changed
+	const double oldFadeIn = fadeIn->value();
+	const double oldFadeOut = fadeOut->value();
+	const auto curveBox = [&](float value) {
+		auto box = new QSpinBox(&dialog);
+		box->setRange(-100, 100);
+		box->setSingleStep(5);
+		box->setSuffix(QStringLiteral("%"));
+		box->setToolTip(tr("0% is equal power, positive values are louder and negative values quieter during the fade"));
+		box->setValue(static_cast<int>(std::lround(value * 100.f)));
+		return box;
+	};
+	auto fadeInCurve = curveBox(m_clip->fadeInCurve());
+	auto fadeOutCurve = curveBox(m_clip->fadeOutCurve());
 	auto gain = new QDoubleSpinBox(&dialog);
 	gain->setRange(MinGainDb, MaxGainDb);
 	gain->setDecimals(1);
@@ -273,7 +308,9 @@ void SampleClipView::editFadesAndGain()
 	gain->setSpecialValueText(tr("-inf dB"));
 	gain->setValue(m_clip->gain() <= dbfsToAmp(MinGainDb) ? MinGainDb : ampToDbfs(m_clip->gain()));
 	layout->addRow(tr("Fade in:"), fadeIn);
+	layout->addRow(tr("Fade in curve:"), fadeInCurve);
 	layout->addRow(tr("Fade out:"), fadeOut);
+	layout->addRow(tr("Fade out curve:"), fadeOutCurve);
 	layout->addRow(tr("Clip gain:"), gain);
 	auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -282,10 +319,22 @@ void SampleClipView::editFadesAndGain()
 	if (dialog.exec() != QDialog::Accepted) { return; }
 
 	m_clip->addJournalCheckPoint();
-	m_clip->setFadeIn(static_cast<tick_t>(std::lround(fadeIn->value() * ticksPerBeat)));
-	m_clip->setFadeOut(static_cast<tick_t>(std::lround(fadeOut->value() * ticksPerBeat)));
+	if (fadeIn->value() != oldFadeIn) { m_clip->setFadeInTicks(std::round(fadeIn->value() * ticksPerBeat)); }
+	if (fadeOut->value() != oldFadeOut) { m_clip->setFadeOutTicks(std::round(fadeOut->value() * ticksPerBeat)); }
+	m_clip->setFadeInCurve(fadeInCurve->value() / 100.f);
+	m_clip->setFadeOutCurve(fadeOutCurve->value() / 100.f);
 	m_clip->setGain(gain->value() <= MinGainDb ? 0.f : dbfsToAmp(static_cast<float>(gain->value())));
 	update();
+}
+
+
+
+
+double SampleClipView::bpmFromName(const QString& name)
+{
+	static const auto bpmInName = QRegularExpression(R"((\d{2,3}(?:\.\d+)?)\s*bpm)", QRegularExpression::CaseInsensitiveOption);
+	const auto match = bpmInName.match(PathUtil::cleanName(name));
+	return match.hasMatch() ? match.captured(1).toDouble() : 0.;
 }
 
 
@@ -297,11 +346,7 @@ void SampleClipView::resampleBpm()
 
 	// Loops are often named after their tempo ("drums_128bpm.wav"), so start from that when we can
 	double originalBpm = songBpm;
-	static const auto bpmInName = QRegularExpression(R"((\d{2,3}(?:\.\d+)?)\s*bpm)", QRegularExpression::CaseInsensitiveOption);
-	if (const auto match = bpmInName.match(PathUtil::cleanName(m_clip->sampleFile())); match.hasMatch())
-	{
-		originalBpm = match.captured(1).toDouble();
-	}
+	if (const double bpm = bpmFromName(m_clip->sampleFile()); bpm > 0.) { originalBpm = bpm; }
 
 	QDialog dialog(this);
 	dialog.setWindowTitle(tr("Resample BPM"));
@@ -358,31 +403,8 @@ float SampleClipView::pixelsPerTick() const
 
 tick_t SampleClipView::slipStepTicks() const
 {
-	float snapSize = 0.25f;
-	if (auto* gui = getGUI(); gui && gui->songEditor() && gui->songEditor()->m_editor)
-	{
-		snapSize = gui->songEditor()->m_editor->getSnapSize();
-	}
-
-	const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
-	tick_t step = std::max<tick_t>(1, static_cast<tick_t>(std::lround(snapSize * ticksPerBar)));
-	const tick_t clipLen = std::max<tick_t>(1, m_clip->length().getTicks());
-
-	// Keep each wheel notch at most one clip-length so short chops step cleanly
-	while (step > clipLen && step > 1)
-	{
-		step = std::max<tick_t>(1, step / 2);
-	}
-
-	// At deep zoom, subdivide cleanly so a single wheel notch doesn't jump screens away
-	constexpr double MaxPixelsPerSlipStep = 128.0;
-	const double ppb = pixelsPerBar();
-	while (step > 1 && (static_cast<double>(step) * ppb / ticksPerBar) > MaxPixelsPerSlipStep)
-	{
-		step = std::max<tick_t>(1, step / 2);
-	}
-
-	return step;
+	// About one pixel per wheel notch regardless of the grid, so zooming in allows finer adjustments
+	return std::max<tick_t>(1, static_cast<tick_t>(std::lround(TimePos::ticksPerBar() / pixelsPerBar())));
 }
 
 
@@ -420,6 +442,33 @@ void SampleClipView::showSlipOffsetBubble(bool canSlip)
 
 
 
+std::pair<float, float> SampleClipView::fadeWidths() const
+{
+	const float w = width();
+	const float fadeIn = m_clip->fadeInTicks() * pixelsPerTick();
+	const float fadeOut = m_clip->fadeOutTicks() * pixelsPerTick();
+	const float scale = fadeIn + fadeOut > w && w > 0.f ? w / (fadeIn + fadeOut) : 1.f;
+	return {fadeIn * scale, fadeOut * scale};
+}
+
+
+
+
+bool SampleClipView::handleAvailable(Handle handle) const
+{
+	switch (handle)
+	{
+	case Handle::None: return false;
+	case Handle::Gain: return width() > MinWidthForGainHandle;
+	case Handle::FadeInCurve: return fadeWidths().first >= MinFadeWidthForCurveHandle;
+	case Handle::FadeOutCurve: return fadeWidths().second >= MinFadeWidthForCurveHandle;
+	default: return true;
+	}
+}
+
+
+
+
 QPointF SampleClipView::handlePos(Handle handle) const
 {
 	const float ppt = pixelsPerTick();
@@ -433,6 +482,17 @@ QPointF SampleClipView::handlePos(Handle handle) const
 		return {std::clamp(width() - m_clip->fadeOut() * ppt, inset, width() - inset), y};
 	case Handle::Gain:
 		return {width() / 2.f, y};
+	case Handle::FadeInCurve:
+	case Handle::FadeOutCurve:
+	{
+		// On the curve, halfway through the fade
+		const auto [fadeIn, fadeOut] = fadeWidths();
+		const float w = width();
+		const float x = handle == Handle::FadeInCurve ? fadeIn / 2.f : w - fadeOut / 2.f;
+		const float gain = SampleClip::fadeGain(x, w, fadeIn, fadeOut, m_clip->fadeInCurve(), m_clip->fadeOutCurve());
+		const float bottom = height() - BORDER_WIDTH;
+		return {x, bottom - gain * (bottom - BORDER_WIDTH)};
+	}
 	default:
 		return {};
 	}
@@ -443,17 +503,22 @@ QPointF SampleClipView::handlePos(Handle handle) const
 
 SampleClipView::Handle SampleClipView::handleAt(const QPoint& pos)
 {
-	if (fixedClips() || m_trackView->trackContainerView()->knifeMode() || pos.y() > HandleBand) { return Handle::None; }
+	if (fixedClips() || m_trackView->trackContainerView()->knifeMode()) { return Handle::None; }
 
 	// Prefer the handle the cursor is closest to, so the fade handles stay reachable on short clips
 	auto best = Handle::None;
-	float bestDistance = HandleHitRadius;
-	const bool roomForGain = width() > MinWidthForGainHandle;
-	for (auto handle : {Handle::FadeIn, Handle::FadeOut, Handle::Gain})
+	float bestDistance = std::numeric_limits<float>::max();
+	for (auto handle : {Handle::FadeIn, Handle::FadeOut, Handle::Gain, Handle::FadeInCurve, Handle::FadeOutCurve})
 	{
-		if (handle == Handle::Gain && !roomForGain) { continue; }
-		const float distance = std::abs(handlePos(handle).x() - pos.x());
-		if (distance <= bestDistance)
+		if (!handleAvailable(handle)) { continue; }
+		const QPointF delta = handlePos(handle) - pos;
+		const float distance = std::hypot(delta.x(), delta.y());
+		// The handles on the top edge can be grabbed anywhere in their band, the curve handles only close by
+		const bool onCurve = handle == Handle::FadeInCurve || handle == Handle::FadeOutCurve;
+		const bool hit = onCurve
+			? distance <= HandleHitRadius
+			: pos.y() <= HandleBand && std::abs(delta.x()) <= HandleHitRadius;
+		if (hit && distance <= bestDistance)
 		{
 			best = handle;
 			bestDistance = distance;
@@ -473,8 +538,21 @@ void SampleClipView::showHandleValue(Handle handle)
 		const float ms = t * Engine::framesPerTick() * 1000.f / Engine::audioEngine()->outputSampleRate();
 		return tr("%1 beats (%2 ms)").arg(beats, 0, 'f', 2).arg(ms, 0, 'f', 0);
 	};
+	const auto curveText = [](float curve) {
+		const int percent = static_cast<int>(std::lround(curve * 100.f));
+		if (percent == 0) { return tr("Equal power (0%)"); }
+		return percent > 0 ? tr("+%1% (Convex)").arg(percent) : tr("%1% (Concave)").arg(percent);
+	};
 	switch (handle)
 	{
+	case Handle::FadeInCurve:
+		bubble->setTitle(tr("Fade in curve"));
+		bubble->setText(curveText(m_clip->fadeInCurve()));
+		break;
+	case Handle::FadeOutCurve:
+		bubble->setTitle(tr("Fade out curve"));
+		bubble->setText(curveText(m_clip->fadeOutCurve()));
+		break;
 	case Handle::FadeIn:
 		bubble->setTitle(tr("Fade in"));
 		bubble->setText(ticks(m_clip->fadeIn()));
@@ -590,6 +668,8 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 			m_dragHandle = handle;
 			m_dragStartY = _me->pos().y();
 			m_dragStartGainDb = std::max(MinGainDb, ampToDbfs(std::max(m_clip->gain(), 1e-6f)));
+			m_dragStartCurve = handle == Handle::FadeInCurve ? m_clip->fadeInCurve() : m_clip->fadeOutCurve();
+			m_dragFine = _me->modifiers() & Qt::ShiftModifier;
 			showHandleValue(handle);
 			update();
 			return;
@@ -720,6 +800,26 @@ void SampleClipView::mouseMoveEvent(QMouseEvent* me)
 			m_clip->setGain(db <= MinGainDb ? 0.f : dbfsToAmp(db));
 			break;
 		}
+		case Handle::FadeInCurve:
+		case Handle::FadeOutCurve:
+		{
+			// Same feel as bending an inline automation segment: drag up to bulge, hold shift for fine adjustments
+			const bool isFadeIn = m_dragHandle == Handle::FadeInCurve;
+			const bool fine = me->modifiers() & Qt::ShiftModifier;
+			if (fine != m_dragFine)
+			{
+				// Continue from here so toggling shift doesn't make the curve jump
+				m_dragStartCurve = isFadeIn ? m_clip->fadeInCurve() : m_clip->fadeOutCurve();
+				m_dragStartY = me->pos().y();
+				m_dragFine = fine;
+			}
+			const float scale = std::max(44.f, height() * 0.8f) * (fine ? CurveFineScale : 1.f);
+			float curve = std::clamp(m_dragStartCurve + (m_dragStartY - me->pos().y()) / scale, -1.f, 1.f);
+			if (std::abs(curve) < CurveZeroDetent) { curve = 0.f; }
+			if (isFadeIn) { m_clip->setFadeInCurve(curve); }
+			else { m_clip->setFadeOutCurve(curve); }
+			break;
+		}
 		default:
 			break;
 		}
@@ -737,7 +837,10 @@ void SampleClipView::mouseMoveEvent(QMouseEvent* me)
 			m_hoverHandle = handle;
 			update();
 		}
-		if (handle == Handle::Gain) { setCursor(Qt::SizeVerCursor); }
+		if (handle == Handle::Gain || handle == Handle::FadeInCurve || handle == Handle::FadeOutCurve)
+		{
+			setCursor(Qt::SizeVerCursor);
+		}
 		else if (handle != Handle::None) { setCursor(Qt::SizeHorCursor); }
 	}
 }
@@ -857,10 +960,20 @@ void SampleClipView::mouseDoubleClickEvent( QMouseEvent * me )
 	case Handle::FadeIn:
 		m_clip->addJournalCheckPoint();
 		m_clip->setFadeIn(0);
+		m_clip->setFadeInCurve(0.f);
 		return;
 	case Handle::FadeOut:
 		m_clip->addJournalCheckPoint();
 		m_clip->setFadeOut(0);
+		m_clip->setFadeOutCurve(0.f);
+		return;
+	case Handle::FadeInCurve:
+		m_clip->addJournalCheckPoint();
+		m_clip->setFadeInCurve(0.f);
+		return;
+	case Handle::FadeOutCurve:
+		m_clip->addJournalCheckPoint();
+		m_clip->setFadeOutCurve(0.f);
 		return;
 	case Handle::Gain:
 		m_clip->addJournalCheckPoint();
@@ -870,19 +983,39 @@ void SampleClipView::mouseDoubleClickEvent( QMouseEvent * me )
 		break;
 	}
 
-	const QString selectedAudioFile = FileDialog::openAudioFile();
+	if (m_clip->isLiveRecording()) { return; }
+	// There is nothing to edit in an empty clip, so pick a sample first
+	if (m_clip->m_sample.sampleSize() == 0) { replaceSample(m_clip); }
+	else { editSample(); }
+}
 
-	if (selectedAudioFile.isEmpty()) { return; }
-	
-	if (!m_clip->hasSampleFileLoaded(selectedAudioFile))
+
+
+
+void SampleClipView::editSample()
+{
+	if (m_clip) { SampleEditorWindow::open(m_clip); }
+}
+
+
+
+
+bool SampleClipView::replaceSample(SampleClip* clip)
+{
+	// The clip may be deleted while the dialog is open
+	const auto guarded = QPointer<SampleClip>(clip);
+	const QString selectedAudioFile = FileDialog::openAudioFile();
+	if (selectedAudioFile.isEmpty() || !guarded) { return false; }
+
+	if (!clip->hasSampleFileLoaded(selectedAudioFile))
 	{
 		auto sampleBuffer = SampleBuffer::fromFile(selectedAudioFile);
-		if (sampleBuffer != SampleBuffer::emptyBuffer())
-		{
-			m_clip->setSampleBuffer(sampleBuffer);
-		}
+		if (sampleBuffer->empty()) { return false; }
+		clip->addJournalCheckPoint();
+		clip->setSampleBuffer(std::move(sampleBuffer));
 	}
-	m_clip->updateLength();
+	clip->updateLength();
+	return true;
 }
 
 
@@ -1203,10 +1336,11 @@ void SampleClipView::paintFades(QPainter& p, int xOffset, const QRect& visibleRe
 {
 	if (fixedClips()) { return; }
 
-	const float ppt = pixelsPerTick();
 	const float w = width();
-	const float fadeIn = m_clip->fadeIn() * ppt;
-	const float fadeOut = m_clip->fadeOut() * ppt;
+	// Overlapping fades are scaled down so they meet in the middle, like the audio does
+	const auto [fadeInWidth, fadeOutWidth] = fadeWidths();
+	const float fadeIn = fadeInWidth;
+	const float fadeOut = fadeOutWidth;
 	const float top = BORDER_WIDTH;
 	const float bottom = height() - BORDER_WIDTH;
 
@@ -1227,7 +1361,8 @@ void SampleClipView::paintFades(QPainter& p, int xOffset, const QRect& visibleRe
 		for (float x = drawFrom; x <= drawTo + 0.5f; x += 1.f)
 		{
 			const float clampedX = std::min(x, drawTo);
-			const float y = bottom - SampleClip::fadeGain(clampedX, w, fadeIn, fadeOut) * (bottom - top);
+			const float y = bottom - SampleClip::fadeGain(clampedX, w, fadeIn, fadeOut,
+				m_clip->fadeInCurve(), m_clip->fadeOutCurve()) * (bottom - top);
 			if (x == drawFrom) { curve.moveTo(clampedX, y); }
 			else { curve.lineTo(clampedX, y); }
 			shadow.lineTo(clampedX, y);
@@ -1237,10 +1372,24 @@ void SampleClipView::paintFades(QPainter& p, int xOffset, const QRect& visibleRe
 		p.fillPath(shadow, QColor(0, 0, 0, 150));
 		p.strokePath(curve, QPen(QColor(255, 255, 255, 190), 1.3));
 	};
-	// Overlapping fades are scaled down so they meet in the middle, like the audio does
-	const float scale = fadeIn + fadeOut > w && w > 0.f ? w / (fadeIn + fadeOut) : 1.f;
-	shade(0.f, fadeIn * scale);
-	shade(w - fadeOut * scale, w);
+	shade(0.f, fadeIn);
+	shade(w - fadeOut, w);
+
+	const double pixelsPerFrame = pixelsPerTick() / Engine::framesPerTick(m_clip->m_sample.sampleRate());
+	const double contentX = m_clip->startTimeOffset() * pixelsPerTick();
+	const auto edges = m_clip->sliceEdges();
+	p.setPen(QPen(QColor(255, 178, 84, 150), 1));
+	for (std::size_t i = 1; i + 1 < edges.size(); ++i)
+	{
+		const double x = contentX + edges[i] * pixelsPerFrame;
+		if (x > visLeft && x < visRight) { p.drawLine(QPointF(x, top), QPointF(x, bottom)); }
+	}
+
+	// Edges between two ticks only show up when zoomed in far
+	const float trimStart = m_clip->trimStart() * pixelsPerTick();
+	const float trimEnd = m_clip->trimEnd() * pixelsPerTick();
+	if (trimStart >= 1.f) { p.fillRect(QRectF(0, top, trimStart, bottom - top), QColor(0, 0, 0, 170)); }
+	if (trimEnd >= 1.f) { p.fillRect(QRectF(w - trimEnd, top, trimEnd, bottom - top), QColor(0, 0, 0, 170)); }
 
 	const bool dragging = m_dragHandle != Handle::None;
 	if (m_hovered || dragging)
@@ -1256,7 +1405,20 @@ void SampleClipView::paintFades(QPainter& p, int xOffset, const QRect& visibleRe
 		};
 		drawHandle(Handle::FadeIn, false);
 		drawHandle(Handle::FadeOut, false);
-		if (width() > MinWidthForGainHandle) { drawHandle(Handle::Gain, true); }
+		if (handleAvailable(Handle::Gain)) { drawHandle(Handle::Gain, true); }
+
+		// Diamonds on the curves, like the bend handles of inline automation
+		for (auto handle : {Handle::FadeInCurve, Handle::FadeOutCurve})
+		{
+			if (!handleAvailable(handle)) { continue; }
+			const bool active = m_hoverHandle == handle || m_dragHandle == handle;
+			const QColor accent(125, 224, 255);
+			const QPointF c = handlePos(handle);
+			const float r = active ? 5.2f : 4.2f;
+			p.setPen(QPen(active ? QColor(255, 255, 255) : accent, 1.5));
+			p.setBrush(active ? accent : QColor(18, 22, 28, 220));
+			p.drawPolygon(QPolygonF{{c + QPointF(0, -r), c + QPointF(r, 0), c + QPointF(0, r), c + QPointF(-r, 0)}});
+		}
 	}
 
 	// Show a non-default clip gain as a small badge in the lower right corner
@@ -1282,9 +1444,7 @@ void SampleClipView::paintFades(QPainter& p, int xOffset, const QRect& visibleRe
 
 void SampleClipView::reverseSample()
 {
-	m_clip->m_sample.setReversed(!m_clip->m_sample.reversed());
-	m_clip->setStartTimeOffset(m_clip->length() - m_clip->startTimeOffset() - m_clip->sampleLength());
-	Engine::getSong()->setModified();
+	m_clip->reverse();
 	update();
 }
 

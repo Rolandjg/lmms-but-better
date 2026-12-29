@@ -31,6 +31,7 @@
 namespace lmms
 {
 
+class MidiClip;
 class PatternStore;
 
 namespace gui
@@ -79,6 +80,8 @@ private:
 	int m_trackHeadWidth;
 	tick_t m_maxClipLength;
 	void makeSteps( bool clone );
+	//! The MIDI clips of the current pattern, with only one clip of each instance family
+	std::vector<MidiClip*> clipsWithOwnSteps() const;
 };
 
 

@@ -26,6 +26,7 @@
  
 #include <QDomElement>
  
+#include "AudioEngine.h"
 #include "Engine.h"
 #include "PatternClipView.h"
 #include "PatternStore.h"
@@ -45,6 +46,13 @@ PatternClip::PatternClip(Track* track) :
 		changeLength( TimePos( t, 0 ) );
 		restoreJournallingState();
 	}
+}
+
+PatternClip* PatternClip::clone()
+{
+	// The base constructor already adds the copy to the track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	return new PatternClip(*this);
 }
 
 void PatternClip::saveSettings(QDomDocument& doc, QDomElement& element)

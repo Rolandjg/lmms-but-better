@@ -97,7 +97,7 @@ Song::Song() :
 	m_loopMidiClip( false ),
 	m_loopRenderCount(1),
 	m_loopRenderRemaining(1),
-	m_oldAutomatedValues()
+	m_oldAutomatedModels()
 {
 	connect( &m_tempoModel, SIGNAL(dataChanged()),
 			this, SLOT(setTempo()), Qt::DirectConnection );
@@ -420,15 +420,13 @@ void Song::processAutomations(const TrackList &tracklist, TimePos timeStart, f_c
 
 	// Checks if an automated model stopped being automated by automation clip
 	// so we can move the control back to any connected controller again
-	for (auto it = m_oldAutomatedValues.begin(); it != m_oldAutomatedValues.end(); it++)
+	for (const auto& model : std::as_const(m_oldAutomatedModels))
 	{
-		AutomatableModel * am = it.key();
-		if (!values.contains(am))
-		{
-			am->setUseControllerValue(true);
-		}
+		if (model && !values.contains(model)) { model->setUseControllerValue(true); }
 	}
-	m_oldAutomatedValues = values;
+	m_oldAutomatedModels.clear();
+	m_oldAutomatedModels.reserve(values.size());
+	for (auto it = values.begin(); it != values.end(); ++it) { m_oldAutomatedModels.append(it.key()); }
 
 	// Apply values
 	for (auto it = values.begin(); it != values.end(); it++)
@@ -703,12 +701,11 @@ void Song::stop()
 
 	// Moves the control of the models that were processed on the last frame
 	// back to their controllers.
-	for (auto it = m_oldAutomatedValues.begin(); it != m_oldAutomatedValues.end(); it++)
+	for (const auto& model : std::as_const(m_oldAutomatedModels))
 	{
-		AutomatableModel * am = it.key();
-		am->setUseControllerValue(true);
+		if (model) { model->setUseControllerValue(true); }
 	}
-	m_oldAutomatedValues.clear();
+	m_oldAutomatedModels.clear();
 
 	m_playMode = PlayMode::None;
 
@@ -954,8 +951,7 @@ void Song::clearProject()
 	m_swingGridEighthModel.reset();
 	m_timeSigModel.reset();
 
-	// Clear the m_oldAutomatedValues AutomatedValueMap
-	m_oldAutomatedValues.clear();
+	m_oldAutomatedModels.clear();
 
 	AutomationClip::globalAutomationClip( &m_tempoModel )->clear();
 	AutomationClip::globalAutomationClip( &m_masterVolumeModel )->

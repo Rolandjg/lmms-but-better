@@ -119,16 +119,13 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 		{
 			zeroSampleFrames(workingBuffer, frames);
 		}
-		else if (m_clip && (m_clip->fadeIn() > 0 || m_clip->fadeOut() > 0))
+		else if (m_clip && m_clip->hasEnvelope())
 		{
-			const auto framesPerTick = static_cast<float>(Engine::framesPerTick());
-			const float length = m_clip->length() * framesPerTick;
-			const float fadeIn = m_clip->fadeIn() * framesPerTick;
-			const float fadeOut = m_clip->fadeOut() * framesPerTick;
+			const double framesPerTick = Engine::framesPerTick();
 			const auto start = m_clipFrame + m_frame;
 			for (f_cnt_t f = 0; f < frames; ++f)
 			{
-				workingBuffer[f] *= SampleClip::fadeGain(static_cast<float>(start + f), length, fadeIn, fadeOut);
+				workingBuffer[f] *= m_clip->envelope(static_cast<double>(start + f), framesPerTick);
 			}
 		}
 	}

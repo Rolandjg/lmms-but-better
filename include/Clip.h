@@ -165,6 +165,9 @@ signals:
 	void colorChanged();
 
 protected:
+	//! Called when the clip was taken off its track, but is not deleted yet
+	virtual void removedFromTrack() {}
+	friend class Track;
 
 	//! @brief Creates a duplicate clip of the one provided.
 	//! @param other The clip object which will be copied.

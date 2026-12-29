@@ -41,6 +41,7 @@
 #include "PatternTrack.h"
 #include "PianoRoll.h"
 #include "Pitch.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 
 namespace lmms
@@ -934,6 +935,13 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 
 	if( _clip_num >= 0 )
 	{
+		// getClip() would create a missing clip, which must not happen in the audio thread. Undoing recreates the
+		// clips one by one, so there can be fewer than usual.
+		if (_clip_num >= numOfClips())
+		{
+			unlock();
+			return false;
+		}
 		Clip * clip = getClip( _clip_num );
 		clips.push_back( clip );
 
@@ -1052,6 +1060,8 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 
 Clip* InstrumentTrack::createClip(const TimePos & pos)
 {
+	// The base constructor already adds the clip to this track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	auto p = new MidiClip(this);
 	p->movePosition(pos);
 	return p;
@@ -1376,6 +1386,15 @@ InstrumentTrack *InstrumentTrack::s_autoAssignedTrack = nullptr;
 
 void InstrumentTrack::autoAssignMidiDevice(bool assign)
 {
+	// This also happens while saving, including for undo checkpoints, so it must not add any of its own
+	struct JournallingPause
+	{
+		ProjectJournal* journal = Engine::projectJournal();
+		bool wasJournalling = journal->isJournalling();
+		JournallingPause() { journal->setJournalling(false); }
+		~JournallingPause() { journal->setJournalling(wasJournalling); }
+	} journallingPause;
+
 	if (assign)
 	{
 		if (s_autoAssignedTrack)

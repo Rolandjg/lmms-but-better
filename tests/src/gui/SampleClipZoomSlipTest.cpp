@@ -220,6 +220,77 @@ private slots:
 		QCoreApplication::processEvents();
 	}
 
+	void fadeCurveHandlesBendTheFades()
+	{
+		auto* se = songEditor();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, Engine::getSong()));
+		QVERIFY(track != nullptr);
+		auto* clip = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		clip->setSampleBuffer(makeDistinctRegionSample(Engine::audioEngine()->outputSampleRate(), 4));
+		clip->setFadeIn(TimePos(TimePos::ticksPerBar()));
+		clip->setFadeOut(TimePos(TimePos::ticksPerBar()));
+		QCoreApplication::processEvents();
+
+		gui::SampleClipView* view = nullptr;
+		for (auto* cv : se->findChildren<gui::SampleClipView*>())
+		{
+			if (cv->getClip() == clip) { view = cv; break; }
+		}
+		QVERIFY(view != nullptr);
+
+		const auto send = [view](QEvent::Type type, QPoint pos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods = {}) {
+			QMouseEvent e(type, QPointF(pos), QPointF(view->mapToGlobal(pos)),
+				type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, mods);
+			QCoreApplication::sendEvent(view, &e);
+		};
+		const int half = static_cast<int>(se->pixelsPerBar() / 2);
+		const auto curveY = [view](float curve) {
+			return static_cast<int>(std::lround(view->height() * (1.f - SampleClip::fadeGain(1.f, 4.f, 2.f, 0.f, curve))));
+		};
+		const tick_t start = clip->startPosition();
+
+		// Drag the fade in up and the fade out down; neither moves the clip or the fade lengths
+		const QPoint in(half, curveY(0.f));
+		send(QEvent::MouseMove, in, Qt::NoButton);
+		QCOMPARE(view->cursor().shape(), Qt::SizeVerCursor);
+		send(QEvent::MouseButtonPress, in, Qt::LeftButton);
+		send(QEvent::MouseMove, in - QPoint(0, 20), Qt::LeftButton);
+		const float coarse = clip->fadeInCurve();
+		QVERIFY(coarse > 0.2f);
+		// Pressing shift mid-drag doesn't jump, and then moves in finer steps
+		send(QEvent::MouseMove, in - QPoint(0, 20), Qt::LeftButton, Qt::ShiftModifier);
+		QCOMPARE(clip->fadeInCurve(), coarse);
+		send(QEvent::MouseMove, in, Qt::LeftButton, Qt::ShiftModifier);
+		QVERIFY(clip->fadeInCurve() > 0.f && clip->fadeInCurve() < coarse);
+		send(QEvent::MouseButtonRelease, in, Qt::NoButton);
+
+		const QPoint out(view->width() - half, curveY(0.f));
+		send(QEvent::MouseButtonPress, out, Qt::LeftButton);
+		send(QEvent::MouseMove, out + QPoint(0, 20), Qt::LeftButton);
+		send(QEvent::MouseButtonRelease, out + QPoint(0, 20), Qt::NoButton);
+		const float outCurve = clip->fadeOutCurve();
+		QVERIFY(outCurve < -0.2f);
+		QCOMPARE(clip->startPosition().getTicks(), start);
+		QCOMPARE(clip->fadeIn().getTicks(), TimePos::ticksPerBar());
+		QCOMPARE(clip->fadeOut().getTicks(), TimePos::ticksPerBar());
+
+		// Undo reverts the last bend only
+		Engine::projectJournal()->undo();
+		QCOMPARE(clip->fadeOutCurve(), 0.f);
+		QVERIFY(clip->fadeInCurve() > 0.f);
+
+		// Double-click straightens the curve but keeps the fade
+		send(QEvent::MouseButtonDblClick, QPoint(half, curveY(clip->fadeInCurve())), Qt::LeftButton);
+		QCOMPARE(clip->fadeInCurve(), 0.f);
+		QCOMPARE(clip->fadeIn().getTicks(), TimePos::ticksPerBar());
+
+		for (auto* tv : se->trackViews())
+		{
+			if (tv->getTrack() == track) { se->deleteTrackView(tv); break; }
+		}
+		QCoreApplication::processEvents();
+	}
+
 	void slipEditChoppedSampleClipByAltScroll()
 	{
 		auto* se = songEditor();
@@ -265,20 +336,21 @@ private slots:
 			qPrintable(QString("Expected more negative offset, got %1 vs %2")
 				.arg(clip->startTimeOffset().getTicks()).arg(origOff)));
 		const tick_t afterUp = clip->startTimeOffset().getTicks();
+		QVERIFY2(origOff - afterUp <= 2, "A notch should be a fine step, independent of the snap size");
 
 		// Alt + scroll DOWN returns back to the previous offset
 		sendWheel(clipView, center, -120, Qt::AltModifier);
 		QCOMPARE(clip->startTimeOffset().getTicks(), origOff);
 
 		// Clamping: scrolling way DOWN stops cleanly at 0 (start of sample)
-		for (int i = 0; i < 30; ++i)
+		for (int i = 0; i < 250; ++i)
 		{
 			sendWheel(clipView, center, -120, Qt::AltModifier);
 		}
 		QCOMPARE(clip->startTimeOffset().getTicks(), 0);
 
 		// Clamping: scrolling way UP stops cleanly at -(sampleLength - clipLength)
-		for (int i = 0; i < 60; ++i)
+		for (int i = 0; i < 800; ++i)
 		{
 			sendWheel(clipView, center, 120, Qt::AltModifier);
 		}

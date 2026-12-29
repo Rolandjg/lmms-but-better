@@ -71,11 +71,11 @@ SampleThumbnail::Thumbnail SampleThumbnail::Thumbnail::zoomOut(float factor) con
 	return Thumbnail{std::move(peaks), m_samplesPerPeak * factor};
 }
 
-SampleThumbnail::SampleThumbnail(const Sample& sample)
+SampleThumbnail::SampleThumbnail(const Sample& sample, bool useCache)
 	: m_buffer(sample.buffer())
 {
 	auto entry = SampleThumbnailEntry{sample.sampleFile(), QFileInfo{sample.sampleFile()}.lastModified()};
-	if (!entry.filePath.isEmpty())
+	if (useCache && !entry.filePath.isEmpty())
 	{
 		const auto it = s_sampleThumbnailCacheMap.find(entry);
 		if (it != s_sampleThumbnailCacheMap.end())

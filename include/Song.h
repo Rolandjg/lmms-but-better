@@ -32,6 +32,8 @@
 #include <QDomDocument>
 #include <QString>
 #include <QHash>  // IWYU pragma: keep
+#include <QPointer>
+#include <QVector>
 
 #include "AudioEngine.h"
 #include "Controller.h"
@@ -508,7 +510,8 @@ private:
 	std::shared_ptr<Scale> m_scales[MaxScaleCount];
 	std::shared_ptr<Keymap> m_keymaps[MaxKeymapCount];
 
-	AutomatedValueMap m_oldAutomatedValues;
+	//! Models automated in the last processed period. They can be deleted during playback, e.g. with their track.
+	QVector<QPointer<AutomatableModel>> m_oldAutomatedModels;
 
 	Metronome m_metronome;
 

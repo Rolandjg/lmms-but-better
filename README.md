@@ -41,8 +41,18 @@
   MultitapEcho, StereoEnhancer, WaveShaper, Peak Controller, Kicker, LB302, TripleOscillator,
   BitInvader and Watsyn (unison), Sf2Player and AudioFileProcessor (rebuilt as a sampler with warp, slicing,
   fades and key detection). See [doc/PLUGIN_MODERNIZATION.md](doc/PLUGIN_MODERNIZATION.md).
+* **Gopher** instrument: puts samples on piano roll keys, like a custom drum kit. Drop samples on a key from the
+  sidebar or a file manager (the key turns green), right-click a key to load one from a file or pick one you already
+  added, or open a folder and drag from its list. Shift+click a sample (or right-click it) and play a key on your
+  MIDI keyboard to put it there. Samples float above their keys: click to play, drag to move. They
+  follow pitch bends and glides, and dragging the ends of the bar above a key stretches a sample over more keys,
+  repitched. Every sample is an AudioFileProcessor: double-click it to edit start and end, loop, fades, warp and
+  more. Slices go onto the keys next to it.
 * **Instrument window**: redesigned tabs. Drag envelope points directly and bend attack, decay and release
   curves (like Vital/Serum), and see a preview of the arpeggio pattern and the stacked chord.
+* **Draw steps by dragging**: hold the mouse button and drag across a beat clip in the Pattern Editor to set steps, or
+  start on a set step to clear them. Going back without releasing puts the steps back to how they were. Hold Shift for
+  every other step or Ctrl+Shift for one per beat, and scroll while dragging to change the volume of the drawn steps.
 * Beat clips in the Song Editor draw their steps with the step volume, and the effect browser shows each
   plugin's name, description and author.
 * Piano roll UX changes: 
@@ -52,6 +62,16 @@
   	  smooth / straight / stepped curve shapes and a readout of the pitch you land on. See
   	  [doc/glide-notes.md](doc/glide-notes.md).
   	- **Humanize** (Shift+H): randomize velocity, timing and length by an amount you choose, with a live preview.
+* **MIDI clip instances**: linked copies that share their notes, so editing one edits them all. Ctrl+Shift+drag a clip
+  (Option+Shift on Macs) or paste with Ctrl+Shift+V to make an instance; without Shift you get a separate copy. Each
+  family of instances has a label (A, B, C, ...) shown on its clips. Clips that are selected together become one family,
+  with every copy linked to the clip it was made from. Right-click a clip to change the label, to make
+  the clip unique again, or to add it to an existing or new family. Ctrl+C and Ctrl+V now work for clips in the Song Editor,
+  pasting at the song position.
+* **Duplicate clips** (Ctrl+D): appends a copy right behind the selected clips and selects it, so pressing it repeatedly
+  lines up more copies. Right-click a MIDI clip to duplicate it as an instance.
+* **Slip audio clips**: hold Alt (Option on Macs) and scroll over a cut audio clip to move the audio inside it in fine
+  steps of about a pixel. Zoom in for finer steps.
 * **Command palette** (Ctrl+K or Ctrl+Shift+P, or the search field in the toolbar): fuzzy-search every menu
   entry, editor tool, instrument, effect, track and mixer channel. Type `tempo 128` to set the tempo.
   Recently used commands come first.
@@ -81,8 +101,18 @@
   	  it to morph the vowel. Every control can be automated.
 * **Audio clip fades and clip gain**: hover an audio clip in the Song Editor and drag the handles on its top
   edge. The corner handles set equal-power fade in / fade out, and the middle handle sets clip gain (drag up
-  or down, Shift for fine steps). Double-click a handle to reset it. The context menu adds *Fades and gain…*
+  or down, Shift for fine steps). Drag the diamond on a fade up or down to bend its curve, like inline automation
+  (Shift for fine steps). Double-click a handle to reset it. The context menu adds *Fades and gain…*
   (type exact values), *Normalize clip gain*, *Reset clip gain* and *Remove fades*. Fades stay at the outer edges when a clip is split.
+* **Sample editor**: double-click an audio clip in the Song Editor to open its waveform in an editor that zooms in to
+  single samples. Trim the clip, cut it (S), keep (T) or remove (Delete) a selection, shape the fades, and set gain,
+  speed and pitch by dragging or by typing exact values. Edges, cuts and fades can sit between ticks, and can snap to
+  time, the song's grid or zero crossings. The knife (K) slices the sample without splitting the clip: click to
+  slice or drag over a section to isolate it, then reverse it or change its gain, speed and pitch on its own.
+  Slice edges work like warp markers: drag the square on top of one to stretch the audio on both sides of it (with
+  Shift only the left side), double-click to add or remove one, slice at all transients, and quantize the slices to
+  the grid. With *Follow tempo* a clip is stretched whenever the song's tempo changes. Space previews the selection or the clip. *Replace sample…* in the
+  clip's context menu picks another file.
 * **Arrangement markers**: name the sections of your song (Intro, Verse, Chorus, Drop...) on a colored
   marker lane above the Song Editor timeline. Double-click the lane or press M to add a marker, drag to move,
   click to jump, and right-click for presets, colors, *Loop this section* and removal. Alt+Left / Alt+Right

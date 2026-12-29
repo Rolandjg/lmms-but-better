@@ -66,6 +66,7 @@ SET(LMMS_PLUGIN_LIST
 	FigglebottomTune
 	Pumper
 	GigPlayer
+	Gopher
 	ReverbSC
 	Sf2Player
 	Sfxr

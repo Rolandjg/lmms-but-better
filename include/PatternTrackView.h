@@ -60,6 +60,8 @@ public slots:
 
 
 private:
+	void removePatternViews();
+
 	PatternTrack* m_patternTrack;
 	TrackLabelButton * m_trackLabel;
 	LedCheckBox* m_swingOverrideLed;

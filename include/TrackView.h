@@ -121,6 +121,9 @@ public:
 
 
 public slots:
+	//! Create the view of a clip on this track, unless it exists already
+	void createClipView(lmms::Clip* clip);
+
 
 	//! @brief Close this track View.
 	virtual bool close();
@@ -231,10 +234,6 @@ private:
 
 
 private slots:
-	//! @brief Create a Clip View in this track View.
-	//! @param clip The Clip to create the view for.
-	void createClipView(lmms::Clip* clip);
-
 	void muteChanged();
 	void onTrackGripGrabbed();
 	void onTrackGripReleased();

@@ -27,7 +27,12 @@
 
 #include <QPixmap>
 #include <QStaticText>
+#include <map>
+#include <vector>
+
 #include "ClipView.h"
+#include "Note.h"
+#include "volume.h"
 #include "WheelAccumulator.h"
 
 namespace lmms
@@ -98,13 +103,20 @@ protected slots:
 	void resetName();
 	void changeName();
 	void transposeSelection();
+	void changeInstanceLabel();
+	void makeSelectionUnique();
+	void addSelectionToNewFamily();
 	void clearNotesOutOfBounds();
 	void onClipDestroyed() override;
 
 
 protected:
 	void constructContextMenu( QMenu * ) override;
+	bool eventFilter(QObject* watched, QEvent* event) override;
+	void contextMenuEvent(QContextMenuEvent* cme) override;
 	void mousePressEvent( QMouseEvent * _me ) override;
+	void mouseMoveEvent(QMouseEvent* me) override;
+	void mouseReleaseEvent(QMouseEvent* me) override;
 	void mouseDoubleClickEvent( QMouseEvent * _me ) override;
 	void paintEvent( QPaintEvent * pe ) override;
 	void wheelEvent( QWheelEvent * _we ) override;
@@ -125,6 +137,32 @@ private:
 
 	QRect beatStepRowRect() const;
 	int beatStepAt(const QPoint& pos) const;
+
+	//! Extends or shortens the drag to @p step. Steps it covers are set or cleared, steps it backs off from are
+	//! put back to what they were before. See @ref StepDrag
+	void dragStepsTo(int step, Qt::KeyboardModifiers modifiers);
+	//! Changes the volume of all steps covered by the current drag
+	void changeDraggedVolume(int delta);
+	void endStepDrag();
+	void stepsEdited();
+
+	//! Drawing or erasing steps by dragging across a beat clip
+	struct StepDrag
+	{
+		Qt::MouseButton button = Qt::NoButton; //!< NoButton while not dragging
+		int anchor = 0; //!< Step the drag started on, spaced steps are counted from here
+		int last = 0;
+		bool enable = true; //!< Whether steps are set or cleared
+		int volume = DefaultVolume; //!< For newly drawn steps
+		std::map<int, std::vector<Note>> covered; //!< Steps changed by the drag, with the notes they had before
+	};
+	StepDrag m_stepDrag;
+
+	QVector<MidiClip*> clickedMidiClips();
+	void addSelectionToInstances(const QString& id);
+	void addInstanceActions(QMenu* menu);
+	QRect instanceLabelRect() const;
+	void paintInstanceLabel(QPainter& painter, const QColor& color);
 
 	QStaticText m_staticTextName;
 

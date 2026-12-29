@@ -1058,6 +1058,31 @@ private slots:
 		QCoreApplication::processEvents();
 #endif
 	}
+
+	//! The song used to keep pointers to the models it automated, including those deleted with their track
+	void deleteAutomatedTrackDuringPlayback()
+	{
+		auto* song = Engine::getSong();
+		auto* clip = m_track->ensureInlineAutomation(m_track->volumeModel());
+		QVERIFY(clip);
+		clip->putValue(TimePos(0), 75.f, false, true);
+
+		const auto waitForPlayback = [song]
+		{
+			const int start = song->getPlayPos().getTicks();
+			return QTest::qWaitFor([&] { return song->getPlayPos().getTicks() > start + 4; });
+		};
+		song->playSong();
+		QVERIFY(waitForPlayback());
+		QCOMPARE(m_track->volumeModel()->value(), 75.f);
+
+		songEditor()->deleteTrackView(m_trackView);
+		m_trackView = nullptr;
+		m_track = nullptr;
+		m_overlay = nullptr;
+		QVERIFY(waitForPlayback());
+		song->stop();
+	}
 };
 
 int main(int argc, char** argv)

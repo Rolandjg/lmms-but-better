@@ -149,6 +149,15 @@ int main(int argc, char** argv)
 	}
 	save(mw, outDir, "main");
 
+	// A maximized window, with its title bar buttons
+	if (auto sub = subWindowOf(gui->songEditor()))
+	{
+		sub->showMaximized();
+		sub->raise();
+		save(mw, outDir, "main_maximized");
+		sub->showNormal();
+	}
+
 	// Same layout with the instrument browser and a file browser open in the sidebar
 	if (auto sideBar = mw->findChild<gui::SideBar*>())
 	{

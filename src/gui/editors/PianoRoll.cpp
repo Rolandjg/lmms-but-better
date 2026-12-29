@@ -7060,7 +7060,7 @@ void PianoRollWindow::importMidiClip()
 
 		TimePos pos = m_editor->m_midiClip->startPosition(); // Backup position in timeline.
 
-		m_editor->m_midiClip->loadSettings(dataFile.content());
+		m_editor->m_midiClip->importFromXML(dataFile.content());
 		m_editor->m_midiClip->movePosition(pos);
 
 		TextFloat::displayMessage(tr("Import clip success"),

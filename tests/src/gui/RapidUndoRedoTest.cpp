@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "AudioDummy.h"
+#include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "AutomationEditor.h"
 #include "AutomationTrack.h"
@@ -22,6 +23,7 @@
 #include "MidiClip.h"
 #include "Note.h"
 #include "NotePlayHandle.h"
+#include "PatternStore.h"
 #include "PianoRoll.h"
 #include "ProjectJournal.h"
 #include "SampleClip.h"
@@ -69,6 +71,33 @@ class RapidUndoRedoTest : public QObject
 
 	gui::SongEditor* songEditor() { return m_gui->songEditor()->m_editor; }
 
+	//! Undoes and redoes the creation of clips on @p track while another thread locks the audio engine and runs
+	//! @p audioCallback over and over, like the audio thread does during playback
+	template<typename F>
+	static void undoDuringPlayback(Track* track, F audioCallback)
+	{
+		std::atomic<bool> stop{false};
+		std::thread audioThread([&]
+		{
+			while (!stop)
+			{
+				{
+					const auto guard = Engine::audioEngine()->requestChangesGuard();
+					audioCallback();
+				}
+				std::this_thread::yield();
+			}
+		});
+		for (int i = 0; i < 300; ++i)
+		{
+			Engine::projectJournal()->undo();
+			Engine::projectJournal()->redo();
+		}
+		stop = true;
+		audioThread.join();
+		QCoreApplication::processEvents();
+	}
+
 private slots:
 	void initTestCase()
 	{
@@ -89,6 +118,75 @@ private slots:
 	{
 		Engine::projectJournal()->clearJournal();
 		Engine::projectJournal()->setJournalling(true);
+	}
+
+	//! The audio thread used to see clips that were still being constructed
+	void undoDuringPlaybackHidesIncompleteClips()
+	{
+		for (const auto type : {Track::Type::Instrument, Track::Type::Sample, Track::Type::Automation})
+		{
+			init();
+			auto* track = Track::create(type, Engine::getSong());
+			for (int i = 0; i < 8; ++i) { track->createClip(TimePos(i, 0)); }
+			track->addJournalCheckPoint();
+			track->createClip(TimePos(8, 0));
+
+			std::atomic<int> incomplete{0};
+			undoDuringPlayback(track, [&]
+			{
+				for (Clip* clip : track->getClips())
+				{
+					const bool complete = type == Track::Type::Instrument ? dynamic_cast<MidiClip*>(clip) != nullptr
+						: type == Track::Type::Sample ? dynamic_cast<SampleClip*>(clip) != nullptr
+						: dynamic_cast<AutomationClip*>(clip) != nullptr;
+					if (!complete) { ++incomplete; }
+				}
+			});
+			QCOMPARE(incomplete.load(), 0);
+			QCOMPARE(track->numOfClips(), 9);
+			delete track;
+		}
+	}
+
+	//! Undoing used to lock the clip before the audio engine and the audio thread did it the other way around
+	void undoAutomationDuringPlaybackDoesNotDeadlock()
+	{
+		auto* target = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		auto* track = Track::create(Track::Type::Automation, Engine::getSong());
+		auto* clip = dynamic_cast<AutomationClip*>(track->createClip(TimePos(1, 0)));
+		clip->addObject(target->volumeModel());
+		Engine::projectJournal()->clearJournal();
+		clip->addJournalCheckPoint();
+		clip->movePosition(TimePos(2, 0));
+
+		undoDuringPlayback(track, [&] { Engine::getSong()->automatedValuesAt(TimePos(4, 0)); });
+		QCOMPARE(clip->startPosition(), TimePos(2, 0));
+		QCOMPARE(clip->objects().size(), size_t{1});
+		delete track;
+		delete target;
+	}
+
+	//! While undoing, a pattern's clip may be missing for a moment. The audio thread must not create another one.
+	void undoDuringPatternPlaybackKeepsClipCount()
+	{
+		Track::create(Track::Type::Pattern, Engine::getSong());
+		auto* patternStore = Engine::patternStore();
+		for (const auto type : {Track::Type::Instrument, Track::Type::Sample, Track::Type::Automation})
+		{
+			init();
+			auto* track = Track::create(type, patternStore);
+			const int clips = track->numOfClips();
+			QVERIFY(clips > 0);
+			track->addJournalCheckPoint();
+			track->setColor(QColor(1, 2, 3));
+			undoDuringPlayback(track, [&]
+			{
+				patternStore->automatedValuesAt(TimePos(0), 0);
+				track->play(TimePos(0), 1, 0, 0);
+			});
+			QCOMPARE(track->numOfClips(), clips);
+			delete track;
+		}
 	}
 
 	void cleanupTestCase()

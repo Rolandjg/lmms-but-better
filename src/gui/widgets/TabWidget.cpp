@@ -141,6 +141,7 @@ void TabWidget::setActiveTab(int idx)
 			m_widgets[old_active].w->hide();
 		}
 		update();
+		if (old_active != idx) { emit activeTabChanged(idx); }
 	}
 }
 

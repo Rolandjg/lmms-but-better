@@ -28,6 +28,7 @@
 #include <QHash>
 #include <QStack>
 
+#include "lmms_export.h"
 #include "LmmsTypes.h"
 #include "DataFile.h"
 
@@ -40,7 +41,7 @@ class JournallingObject;
 
 
 //! @warning many parts of this class may be rewritten soon
-class ProjectJournal
+class LMMS_EXPORT ProjectJournal
 {
 public:
 	static const int MAX_UNDO_STATES;
@@ -55,6 +56,13 @@ public:
 	bool canRedo() const;
 
 	void addJournalCheckPoint( JournallingObject *jo );
+
+	//! Checkpoints added between these calls are undone and redone in one step. Can be nested.
+	void beginGroup();
+	void endGroup();
+
+	//! Whether an undo or redo is being carried out
+	bool isRestoring() const { return m_restoring; }
 
 	bool isJournalling() const
 	{
@@ -109,15 +117,21 @@ private:
 
 	struct CheckPoint
 	{
-		CheckPoint( jo_id_t initID = 0, const DataFile& initData = DataFile( DataFile::Type::JournalData ) ) :
+		CheckPoint( jo_id_t initID = 0, const DataFile& initData = DataFile( DataFile::Type::JournalData ),
+				int initGroup = 0 ) :
 			joID( initID ),
-			data( initData )
+			data( initData ),
+			group( initGroup )
 		{
 		}
 		jo_id_t joID;
 		DataFile data;
+		int group; //!< 0 if the checkpoint stands alone
 	} ;
 	using CheckPointStack = QStack<CheckPoint>;
+
+	//! Restores the topmost checkpoint or group of @p from and puts the current state onto @p to
+	void restore(CheckPointStack& from, CheckPointStack& to);
 
 	JoIdMap m_joIDs;
 
@@ -126,8 +140,24 @@ private:
 
 	bool m_journalling;
 	bool m_restoring = false;
+	int m_groupDepth = 0;
+	int m_lastGroup = 0;
 
 } ;
+
+
+//! RAII helper that makes everything journalled during its lifetime a single undo step
+class JournalGroup
+{
+public:
+	explicit JournalGroup(ProjectJournal* journal) : m_journal(journal) { m_journal->beginGroup(); }
+	~JournalGroup() { m_journal->endGroup(); }
+	JournalGroup(const JournalGroup&) = delete;
+	JournalGroup& operator=(const JournalGroup&) = delete;
+
+private:
+	ProjectJournal* m_journal;
+};
 
 
 } // namespace lmms

@@ -84,6 +84,9 @@ public:
 	QColor tabBorder() const;
 	void setTabBorder(const QColor & c);
 
+signals:
+	void activeTabChanged(int index);
+
 protected:
 	bool event(QEvent* event) override;
 	void mousePressEvent(QMouseEvent* me) override;

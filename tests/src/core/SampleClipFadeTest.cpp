@@ -29,6 +29,25 @@ private slots:
 		QVERIFY(SampleClip::fadeGain(25.f, 100.f, 100.f, 100.f) < 0.75f);
 	}
 
+	void bentFadeCurve()
+	{
+		using lmms::SampleClip;
+		const auto in = [](float pos, float curve) { return SampleClip::fadeGain(pos, 100.f, 10.f, 0.f, curve, 0.f); };
+		for (float curve : {-1.f, -0.5f, 0.5f, 1.f})
+		{
+			// The end points stay put, the fade stays monotonic, and fading out mirrors fading in
+			QCOMPARE(in(0.f, curve), 0.f);
+			QCOMPARE(in(10.f, curve), 1.f);
+			for (int i = 1; i <= 10; ++i)
+			{
+				QVERIFY(in(i, curve) > in(i - 1, curve));
+				QCOMPARE(SampleClip::fadeGain(100.f - i, 100.f, 0.f, 10.f, 0.f, curve), in(i, curve));
+			}
+		}
+		QVERIFY(in(5.f, 1.f) > 0.9f);
+		QVERIFY(in(5.f, -1.f) < 0.1f);
+	}
+
 	void settingsRoundTrip()
 	{
 		using namespace lmms;
@@ -38,6 +57,9 @@ private slots:
 		clip->setFadeIn(TimePos{24});
 		clip->setFadeOut(TimePos{1000}); // clamped to the clip length
 		clip->setGain(0.5f);
+		clip->setFadeInCurve(0.25f);
+		clip->setFadeOutCurve(-3.f); // clamped
+		QCOMPARE(clip->fadeOutCurve(), -1.f);
 		QCOMPARE(static_cast<int>(clip->fadeOut()), 192);
 
 		QDomDocument doc;
@@ -48,6 +70,15 @@ private slots:
 		QCOMPARE(static_cast<int>(copy->fadeIn()), 24);
 		QCOMPARE(static_cast<int>(copy->fadeOut()), 192);
 		QCOMPARE(copy->gain(), 0.5f);
+		QCOMPARE(copy->fadeInCurve(), 0.25f);
+		QCOMPARE(copy->fadeOutCurve(), -1.f);
+
+		// Projects from before fade curves load as equal power, also over a clip that had a curve
+		element.removeAttribute("fadeincurve");
+		element.setAttribute("fadeoutcurve", "nan");
+		copy->loadSettings(element);
+		QCOMPARE(copy->fadeInCurve(), 0.f);
+		QCOMPARE(copy->fadeOutCurve(), 0.f);
 	}
 
 	void normalizeHitsFullScale()

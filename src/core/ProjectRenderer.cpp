@@ -25,10 +25,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <QFile>
+#include <QSemaphore>
 
 #include "ProjectRenderer.h"
 #include "Mixer.h"
+#include "SampleClip.h"
 #include "Song.h"
 #include "PerfLog.h"
 
@@ -160,6 +163,31 @@ void ProjectRenderer::startProcessing()
 }
 
 
+std::span<const SampleFrame> ProjectRenderer::renderPeriod()
+{
+	// Clips that follow the tempo are stretched in the GUI thread a moment after it changed. Rendering is faster
+	// than that, so wait for them. A ramp changes the tempo all the time: keep up in steps, as during playback.
+	const auto audioEngine = Engine::audioEngine();
+	if (SampleClip::tempoUpdatesPending() && m_framesSinceTempoUpdate >= audioEngine->outputSampleRate() / 5)
+	{
+		const auto done = std::make_shared<QSemaphore>();
+		QMetaObject::invokeMethod(Engine::getSong(), [done] {
+			SampleClip::flushTempoUpdates();
+			done->release();
+		}, Qt::QueuedConnection);
+		// The GUI thread waits for this one when aborting
+		while (!done->tryAcquire(1, 20) && !m_abort) {}
+		m_framesSinceTempoUpdate = 0;
+	}
+
+	const auto buffer = audioEngine->renderNextPeriod();
+	m_framesSinceTempoUpdate += buffer.size();
+	return buffer;
+}
+
+
+
+
 void ProjectRenderer::run()
 {
 	PerfLogTimer perfLog("Project Render");
@@ -167,6 +195,7 @@ void ProjectRenderer::run()
 	// The first period already plays the song, so the delays must be right before it
 	Engine::mixer()->updateLatencyCompensation();
 	Engine::getSong()->startExport(m_begin, m_end);
+	m_framesSinceTempoUpdate = Engine::audioEngine()->outputSampleRate();
 	// Skip first empty buffer.
 	Engine::audioEngine()->renderNextPeriod();
 
@@ -191,7 +220,7 @@ void ProjectRenderer::run()
 	// Continually track and emit progress percentage to listeners.
 	while (!Engine::getSong()->isExportDone() && !m_abort && !writeFailed())
 	{
-		const auto buffer = Engine::audioEngine()->renderNextPeriod();
+		const auto buffer = renderPeriod();
 		write(buffer.data(), buffer.size());
 
 		const int nprog = Engine::getSong()->getExportProgress();
@@ -212,7 +241,7 @@ void ProjectRenderer::run()
 		f_cnt_t total = 0;
 		while ((silent < silentLimit || total < latency) && total < maxFrames && !m_abort && !writeFailed())
 		{
-			const auto buffer = Engine::audioEngine()->renderNextPeriod();
+			const auto buffer = renderPeriod();
 			write(buffer.data(), buffer.size());
 			float peak = 0.f;
 			for (const auto& frame : buffer) { peak = std::max({peak, std::abs(frame[0]), std::abs(frame[1])}); }
@@ -225,7 +254,7 @@ void ProjectRenderer::run()
 		// the delayed end of the song
 		for (f_cnt_t remaining = latency; remaining > 0 && !m_abort && !writeFailed();)
 		{
-			const auto buffer = Engine::audioEngine()->renderNextPeriod();
+			const auto buffer = renderPeriod();
 			const auto frames = std::min<f_cnt_t>(remaining, buffer.size());
 			write(buffer.data(), frames);
 			remaining -= frames;

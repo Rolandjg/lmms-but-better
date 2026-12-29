@@ -56,6 +56,9 @@ public:
 					const QStyleOption * option = 0,
 					const QWidget * widget = 0 ) const override;
 
+	int styleHint(StyleHint hint, const QStyleOption* option = nullptr, const QWidget* widget = nullptr,
+		QStyleHintReturn* returnData = nullptr) const override;
+
 	static QPalette * s_palette;
 
 private:

@@ -24,6 +24,8 @@
 
 #include "Sample.h"
 
+#include <algorithm>
+
 namespace lmms {
 
 Sample::Sample(const SampleFrame* data, size_t numFrames, int sampleRate)
@@ -102,7 +104,9 @@ bool Sample::play(SampleFrame* dst, PlaybackState* state, size_t numFrames, Loop
 
 	const auto sampleRateRatio = static_cast<double>(Engine::audioEngine()->outputSampleRate()) / m_buffer->sampleRate();
 	const auto freqRatio = frequency() / DefaultBaseFreq;
-	state->m_resampler.setRatio(sampleRateRatio * freqRatio * ratio);
+	// The resampler fails outside of these limits, which keys far away from the base note can reach
+	constexpr double maxRatio = 256.0;
+	state->m_resampler.setRatio(std::clamp(sampleRateRatio * freqRatio * ratio, 1.0 / maxRatio, maxRatio));
 
 	// TODO: These kind of playback pipelines/graphs are repeated within other parts of the codebase that work with
 	// audio samples. We should find a way to unify this but the right abstraction is not so clear yet.

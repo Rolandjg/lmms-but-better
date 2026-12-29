@@ -70,7 +70,8 @@ public:
 	};
 
 	SampleThumbnail() = default;
-	SampleThumbnail(const Sample& sample);
+	//! @param useCache set to false if the sample's audio isn't what is in its file
+	SampleThumbnail(const Sample& sample, bool useCache = true);
 	void visualize(VisualizeParameters parameters, QPainter& painter) const;
 
 private:

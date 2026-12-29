@@ -313,8 +313,8 @@ AutomatedValueMap TrackContainer::automatedValuesFromTracks(const TrackList &tra
 		case Track::Type::Pattern:
 			if (clipNum < 0) {
 				track->getClipsInRange(clips, 0, time);
-			} else {
-				Q_ASSERT(track->numOfClips() > clipNum);
+			} else if (clipNum < track->numOfClips()) {
+				// Undoing recreates the clips one by one, so there can be fewer than usual
 				clips.push_back(track->getClip(clipNum));
 			}
 		default:

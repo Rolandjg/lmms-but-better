@@ -51,10 +51,7 @@ public:
 
 	gui::ClipView * createView( gui::TrackView * _tv ) override;
 
-	PatternClip* clone() override
-	{
-		return new PatternClip(*this);
-	}
+	PatternClip* clone() override;
 
 private:
 	friend class PatternClipView;

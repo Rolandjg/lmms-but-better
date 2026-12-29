@@ -44,6 +44,7 @@ class ComboBoxModel;
 namespace gui
 {
 
+class ClipView;
 
 class ActionGroup;
 class AutomatableSlider;
@@ -129,6 +130,12 @@ private slots:
 
 private:
 	void keyPressEvent( QKeyEvent * ke ) override;
+	//! The selected clips, or the focused clip if none is selected, ordered by position
+	QVector<ClipView*> activeClipViews();
+	//! Copy the active clips
+	void copyClips();
+	//! Paste copied clips at the song position and move it to their end
+	void pasteClips(bool asInstances);
 	void wheelEvent( QWheelEvent * we ) override;
 
 	bool allowRubberband() const override;

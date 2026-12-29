@@ -478,7 +478,7 @@ void AudioFileProcessorWaveView::paintEvent(QPaintEvent*)
 	if (slicing)
 	{
 		const auto bounds = m_afp->sliceBoundaries();
-		const int baseNote = m_afp->instrumentTrack()->baseNote();
+		const int baseNote = m_afp->rootKey();
 		const int playing = m_playFrame >= 0 ? m_afp->playKey() - baseNote : -1;
 		const auto fm = QFontMetrics(font());
 		for (std::size_t i = 0; i + 1 < bounds.size(); ++i)
@@ -680,7 +680,7 @@ QString AudioFileProcessorWaveView::hoverText() const
 			if (hit.index >= 0 && hit.index + 1 < static_cast<int>(bounds.size()))
 			{
 				return tr("Slice %1 · %2 · %3").arg(hit.index + 1)
-					.arg(keyName(m_afp->instrumentTrack()->baseNote() + hit.index))
+					.arg(keyName(m_afp->rootKey() + hit.index))
 					.arg(seconds(bounds[hit.index + 1] - bounds[hit.index]));
 			}
 			break;
@@ -1040,7 +1040,7 @@ void AudioFileProcessorWaveView::contextMenuEvent(QContextMenuEvent* ce)
 void AudioFileProcessorWaveView::auditionSlice(int index)
 {
 	stopAudition();
-	m_auditionKey = m_afp->instrumentTrack()->baseNote() + index;
+	m_auditionKey = m_afp->rootKey() + index;
 	if (m_auditionKey < 0 || m_auditionKey >= NumKeys) { m_auditionKey = -1; return; }
 	m_afp->instrumentTrack()->processInEvent(MidiEvent(MidiNoteOn, -1, m_auditionKey, MidiDefaultVelocity));
 }
