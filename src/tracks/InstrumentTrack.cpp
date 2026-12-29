@@ -41,6 +41,7 @@
 #include "PatternTrack.h"
 #include "PianoRoll.h"
 #include "Pitch.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 
 namespace lmms
@@ -1385,6 +1386,15 @@ InstrumentTrack *InstrumentTrack::s_autoAssignedTrack = nullptr;
 
 void InstrumentTrack::autoAssignMidiDevice(bool assign)
 {
+	// This also happens while saving, including for undo checkpoints, so it must not add any of its own
+	struct JournallingPause
+	{
+		ProjectJournal* journal = Engine::projectJournal();
+		bool wasJournalling = journal->isJournalling();
+		JournallingPause() { journal->setJournalling(false); }
+		~JournallingPause() { journal->setJournalling(wasJournalling); }
+	} journallingPause;
+
 	if (assign)
 	{
 		if (s_autoAssignedTrack)

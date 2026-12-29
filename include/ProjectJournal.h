@@ -28,6 +28,7 @@
 #include <QHash>
 #include <QStack>
 
+#include "lmms_export.h"
 #include "LmmsTypes.h"
 #include "DataFile.h"
 
@@ -40,7 +41,7 @@ class JournallingObject;
 
 
 //! @warning many parts of this class may be rewritten soon
-class ProjectJournal
+class LMMS_EXPORT ProjectJournal
 {
 public:
 	static const int MAX_UNDO_STATES;

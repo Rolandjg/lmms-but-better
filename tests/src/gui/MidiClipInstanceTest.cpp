@@ -15,6 +15,7 @@
 #include "MainWindow.h"
 #include "MidiClip.h"
 #include "MidiClipView.h"
+#include "MidiDummy.h"
 #include "NotePlayHandle.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
@@ -88,6 +89,8 @@ private slots:
 		ConfigManager::inst()->createWorkingDir();
 		ConfigManager::inst()->setValue("app", "configured", "1");
 		ConfigManager::inst()->setValue("audioengine", "audiodev", AudioDummy::name());
+		// Raw MIDI clients like this one get the current track assigned automatically
+		ConfigManager::inst()->setValue("audioengine", "mididev", MidiDummy::name());
 		ConfigManager::inst()->setValue("ui", "enableautosave", "0");
 		NotePlayHandleManager::init();
 		m_gui = std::make_unique<gui::GuiApplication>();
@@ -269,6 +272,24 @@ private slots:
 		QCOMPARE(clipAt(loaded, 1)->notes().size(), size_t{1});
 		QVERIFY(!clipAt(loaded, 2)->isInstance());
 		QCOMPARE(MidiClip::instanceFamilies().size(), size_t{1});
+	}
+
+	//! Saving takes the automatically assigned MIDI device away for a moment
+	void savingKeepsUndoHistory()
+	{
+		auto track = addTrack();
+		auto a = addClip(track, 0);
+		track->autoAssignMidiDevice(true);
+		QVERIFY(!Engine::projectJournal()->canUndo());
+
+		a->addJournalCheckPoint();
+		a->addNote(Note(TimePos(0, 48), TimePos(0, 96), 64), false);
+		undo();
+		QVERIFY(Engine::getSong()->saveProjectFile(m_configDir.path() + "/undo.mmp"));
+		QVERIFY(!Engine::projectJournal()->canUndo());
+		QVERIFY(Engine::projectJournal()->canRedo());
+		redo();
+		QCOMPARE(a->notes().size(), size_t{2});
 	}
 
 	void duplicatesAreSeparate()

@@ -27,6 +27,7 @@
 
 #include <array>
 
+#include "lmms_export.h"
 #include "Model.h"
 #include "Note.h"
 
@@ -37,7 +38,7 @@ namespace lmms
 class InstrumentTrack;
 class MidiEventProcessor;
 
-class Piano final : public Model
+class LMMS_EXPORT Piano final : public Model
 {
 public:
 	enum class KeyType

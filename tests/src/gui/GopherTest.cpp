@@ -218,11 +218,11 @@ class GopherTest : public QObject
 
 	Instrument* edited()
 	{
-		for (auto view : m_window->findChildren<gui::PluginView*>())
+		for (auto widget : m_window->findChildren<QWidget*>())
 		{
-			if (view->inherits("lmms::gui::AudioFileProcessorView") && view->isVisible())
+			if (widget->inherits("lmms::gui::AudioFileProcessorView") && widget->isVisible())
 			{
-				return dynamic_cast<Instrument*>(view->model());
+				return dynamic_cast<Instrument*>(dynamic_cast<gui::PluginView&>(*widget).model());
 			}
 		}
 		return nullptr;
