@@ -77,6 +77,13 @@ public:
 
 	virtual bool hasNoteInput() const { return true; }
 
+	//! Whether loadFile() takes files with this extension. Files dropped on an instrument that doesn't
+	//! accept them replace it with the default plugin for the file type.
+	virtual bool acceptsFile(const QString& extension) const
+	{
+		return descriptor()->supportsFileType(extension);
+	}
+
 	//! Load an in-memory audio buffer (e.g. from a dragged SampleClip). Returns true if supported and loaded.
 	virtual bool loadSampleBuffer(std::shared_ptr<const SampleBuffer> /* buffer */, const QString& /* name */ = {})
 	{

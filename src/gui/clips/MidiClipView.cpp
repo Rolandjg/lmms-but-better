@@ -31,6 +31,7 @@
 #include <QApplication>
 #include <QInputDialog>
 #include <QMenu>
+#include <QMessageBox>
 
 #include "BounceToAudio.h"
 #include "TrackQuickActions.h"
@@ -45,8 +46,10 @@
 #include "GuiApplication.h"
 #include "InlineAutomationOverlay.h"
 #include "InstrumentTrackView.h"
+#include "lmmsconfig.h"
 #include "MidiClip.h"
 #include "PianoRoll.h"
+#include "ProjectJournal.h"
 #include "RenameDialog.h"
 #include "SongEditor.h"
 #include "TrackContainerView.h"
@@ -56,6 +59,8 @@ namespace lmms::gui
 {
 
 constexpr int BeatStepButtonOffset = 4;
+//! Steps are visually grouped by beats
+constexpr int StepsPerBeat = 4;
 
 MidiClipView::MidiClipView( MidiClip* clip, TrackView* parent ) :
 	ClipView( clip, parent ),
@@ -106,7 +111,7 @@ int MidiClipView::beatStepAt(const QPoint& pos) const
 	const QRect row = beatStepRowRect();
 	if (!row.contains(pos) || row.width() <= 0) { return -1; }
 
-	const int steps = std::max(1, m_clip->m_steps);
+	const int steps = std::max(1, m_clip->steps());
 	return std::min((pos.x() - row.x()) * steps / row.width(), steps - 1);
 }
 
@@ -116,7 +121,9 @@ int MidiClipView::beatStepAt(const QPoint& pos) const
 void MidiClipView::update()
 {
 	if (!m_clip) { return; }
-	setToolTip(m_clip->name());
+	const QString name = m_clip->name();
+	const QString instance = m_clip->isInstance() ? tr("Instance of %1").arg(m_clip->instanceLabel()) : QString();
+	setToolTip(name.isEmpty() || instance.isEmpty() ? name + instance : name + "\n" + instance);
 
 	ClipView::update();
 }
@@ -207,6 +214,8 @@ void MidiClipView::transposeSelection()
 	// TODO make this not crash
 	// Engine::getSong()->addJournalCheckPoint();
 
+	JournalGroup journalGroup(Engine::projectJournal());
+	std::vector<MidiClip*> changedClips;
 	QSet<Track*> m_changedTracks;
 	for (ClipView* clipview: selection)
 	{
@@ -223,6 +232,11 @@ void MidiClipView::transposeSelection()
 			m_changedTracks.insert(track);
 		}
 
+		// The notes of a family must only be transposed once
+		if (std::any_of(changedClips.begin(), changedClips.end(),
+			[clip](const MidiClip* other) { return other->sharesNotesWith(clip); })) { continue; }
+		changedClips.push_back(clip);
+
 		for (Note* note: clip->notes())
 		{
 			note->setKey(note->key() + semitones);
@@ -231,6 +245,141 @@ void MidiClipView::transposeSelection()
 	}
 	// At least one clip must have notes to show the transpose dialog, so something *has* changed
 	Engine::getSong()->setModified();
+}
+
+
+
+
+QVector<MidiClip*> MidiClipView::clickedMidiClips()
+{
+	QVector<MidiClip*> clips;
+	for (ClipView* view : getClickedClips())
+	{
+		auto midiView = qobject_cast<MidiClipView*>(view);
+		if (midiView && midiView->getMidiClip()) { clips.append(midiView->getMidiClip()); }
+	}
+	return clips;
+}
+
+
+
+
+void MidiClipView::changeInstanceLabel()
+{
+	QString label = m_clip->instanceLabel();
+	RenameDialog dialog(label);
+	dialog.exec();
+	if (!m_clip || !m_clip->isInstance() || label.trimmed() == m_clip->instanceLabel()) { return; }
+
+	const auto families = MidiClip::instanceFamilies();
+	const bool used = std::any_of(families.begin(), families.end(),
+		[&label](const auto& family) { return family.label == label.trimmed(); });
+	if (used || label.trimmed().isEmpty())
+	{
+		QMessageBox::information(this, tr("Change instance label"), used
+			? tr("There already are instances labelled \"%1\".").arg(label.trimmed())
+			: tr("The label of instances can not be empty."));
+		return;
+	}
+	m_clip->addJournalCheckPoint();
+	m_clip->setInstanceLabel(label);
+	Engine::getSong()->setModified();
+}
+
+
+
+
+void MidiClipView::makeSelectionUnique()
+{
+	JournalGroup journalGroup(Engine::projectJournal());
+	for (MidiClip* clip : clickedMidiClips())
+	{
+		if (!clip->isInstance()) { continue; }
+		clip->addJournalCheckPoint();
+		clip->makeUnique();
+	}
+	Engine::getSong()->setModified();
+}
+
+
+
+
+void MidiClipView::addSelectionToNewFamily()
+{
+	const auto clips = clickedMidiClips();
+	JournalGroup journalGroup(Engine::projectJournal());
+	for (MidiClip* clip : clips) { clip->addJournalCheckPoint(); }
+	MidiClip::startNewFamily({clips.begin(), clips.end()});
+	Engine::getSong()->setModified();
+}
+
+
+
+
+void MidiClipView::addSelectionToInstances(const QString& id)
+{
+	JournalGroup journalGroup(Engine::projectJournal());
+	for (MidiClip* clip : clickedMidiClips())
+	{
+		if (clip->instanceId() == id) { continue; }
+		clip->addJournalCheckPoint();
+		clip->joinInstances(id);
+	}
+	Engine::getSong()->setModified();
+}
+
+
+
+
+void MidiClipView::addInstanceActions(QMenu* menu)
+{
+	const auto clips = clickedMidiClips();
+	const bool anyInstance = std::any_of(clips.begin(), clips.end(), [](const MidiClip* c) { return c->isInstance(); });
+
+	menu->addSeparator();
+	if (m_clip->isInstance())
+	{
+		menu->addAction(embed::getIcon("edit_rename"), tr("Change instance label"),
+			this, &MidiClipView::changeInstanceLabel);
+	}
+	if (anyInstance)
+	{
+		menu->addAction(embed::getIcon("edit_unlink"), clips.size() > 1 ? tr("Make selection unique") : tr("Make unique"),
+			this, &MidiClipView::makeSelectionUnique);
+	}
+
+	auto familyMenu = new QMenu(tr("Add to instances"), menu);
+	familyMenu->setIcon(embed::getIcon("edit_merge"));
+	familyMenu->addAction(tr("New family"), this, &MidiClipView::addSelectionToNewFamily);
+	familyMenu->addSeparator();
+	for (const auto& family : MidiClip::instanceFamilies())
+	{
+		// An ampersand would mark a shortcut key
+		const auto menuText = [](QString text) { return text.replace("&", "&&"); };
+		// Each of the clips the family was made from has its own notes, so let the user choose
+		const bool choosePart = family.parts.size() > 1;
+		QMenu* partMenu = choosePart ? familyMenu->addMenu(menuText(family.label)) : familyMenu;
+		for (const auto& part : family.parts)
+		{
+			// Nothing to do if all clicked clips are linked to these already
+			if (std::all_of(clips.begin(), clips.end(),
+				[&part](const MidiClip* c) { return c->instanceId() == part.id; })) { continue; }
+
+			QString name = family.label;
+			if (choosePart)
+			{
+				name = part.firstClip->name();
+				if (name.isEmpty())
+				{
+					name = tr("%1, bar %2").arg(part.firstClip->getTrack()->name())
+						.arg(part.firstClip->startPosition().getBar() + 1);
+				}
+			}
+			partMenu->addAction(tr("%1 (%n clip(s))", "", part.clipCount).arg(menuText(name)),
+				[this, id = part.id] { addSelectionToInstances(id); });
+		}
+	}
+	menu->addMenu(familyMenu);
 }
 
 
@@ -309,6 +458,7 @@ void MidiClipView::constructContextMenu( QMenu * _cm )
 	{
 		_cm->addAction(embed::getIcon("scale"), tr("Transpose"), this, &MidiClipView::transposeSelection);
 	}
+	addInstanceActions(_cm);
 	_cm->addSeparator();
 
 	_cm->addAction( embed::getIcon( "reload" ), tr( "Reset name" ),
@@ -454,7 +604,7 @@ void MidiClipView::clearNotesOutOfBounds()
 	TimePos startBound = -m_clip->startTimeOffset();
 	TimePos endBound = m_clip->length() - m_clip->startTimeOffset();
 
-	for (Note const* note: m_clip->m_notes)
+	for (Note const* note: m_clip->notes())
 	{
 		const TimePos newNoteStart = std::max(note->pos(), startBound) - startBound;
 		const TimePos newNoteEnd = std::min(note->endPos(), endBound) - startBound;
@@ -492,40 +642,183 @@ void MidiClipView::bulkClearNotesOutOfBounds(QVector<ClipView*> clipvs)
 }
 
 
+void MidiClipView::dragStepsTo(int step, Qt::KeyboardModifiers modifiers)
+{
+	if (step == m_stepDrag.last) { return; }
+
+	// Shift: every other step, Ctrl+Shift: one step per beat
+	int interval = 1;
+	if (modifiers & Qt::ShiftModifier)
+	{
+		// The physical Ctrl key is Meta on macOS
+		interval = modifiers & (Qt::ControlModifier | Qt::MetaModifier) ? StepsPerBeat : 2;
+	}
+
+	// Fast movements can skip steps, so visit all of them
+	const int direction = step > m_stepDrag.last ? 1 : -1;
+	bool changed = false;
+	while (m_stepDrag.last != step)
+	{
+		// Going back towards the start undoes the steps left behind
+		if ((m_stepDrag.last - m_stepDrag.anchor) * direction < 0)
+		{
+			if (const auto it = m_stepDrag.covered.find(m_stepDrag.last); it != m_stepDrag.covered.end())
+			{
+				m_clip->setStep(it->first, false);
+				for (const Note& note : it->second) { m_clip->addNote(note, false); }
+				m_stepDrag.covered.erase(it);
+				changed = true;
+			}
+			m_stepDrag.last += direction;
+			continue;
+		}
+
+		m_stepDrag.last += direction;
+		const int current = m_stepDrag.last;
+		if ((current - m_stepDrag.anchor) % interval != 0) { continue; }
+
+		auto& before = m_stepDrag.covered[current];
+		for (const Note* note : m_clip->notes())
+		{
+			if (note->type() == Note::Type::Step && note->pos() == TimePos::stepPosition(current))
+			{
+				before.push_back(*note);
+			}
+		}
+
+		if ((m_clip->noteAtStep(current) != nullptr) == m_stepDrag.enable) { continue; }
+		if (m_stepDrag.enable) { m_clip->addStepNote(current)->setVolume(m_stepDrag.volume); }
+		else { m_clip->setStep(current, false); }
+		changed = true;
+	}
+	if (!changed) { return; }
+
+	// The volume was set after the notes were announced
+	if (m_stepDrag.volume != DefaultVolume) { emit m_clip->dataChanged(); }
+	stepsEdited();
+}
+
+
+
+
+void MidiClipView::changeDraggedVolume(int delta)
+{
+	if (delta == 0 || !m_stepDrag.enable) { return; }
+
+	// Same range as when scrolling over a single step
+	const auto changed = [delta](int volume) { return std::clamp(volume + delta, 0, 100); };
+	m_stepDrag.volume = changed(m_stepDrag.volume);
+	for (const auto& [step, before] : m_stepDrag.covered)
+	{
+		if (Note* note = m_clip->noteAtStep(step)) { note->setVolume(changed(note->getVolume())); }
+	}
+	emit m_clip->dataChanged();
+	m_clip->updatePatternTrack();
+	stepsEdited();
+}
+
+
+
+
+void MidiClipView::endStepDrag()
+{
+	m_stepDrag = {};
+	qApp->removeEventFilter(this);
+}
+
+
+
+
+void MidiClipView::stepsEdited()
+{
+	Engine::getSong()->setModified();
+	update();
+	if (auto pr = getGUI()->pianoRollIfCreated(); pr && pr->currentMidiClip() == m_clip) { pr->update(); }
+}
+
+
+
+
+//! Only installed during step drags, so that scrolling affects the dragged steps wherever the cursor is
+bool MidiClipView::eventFilter(QObject* watched, QEvent* event)
+{
+	if (event->type() != QEvent::Wheel || m_stepDrag.button == Qt::NoButton)
+	{
+		return ClipView::eventFilter(watched, event);
+	}
+
+	auto we = static_cast<QWheelEvent*>(event);
+	if (!m_clip || !(we->buttons() & m_stepDrag.button))
+	{
+		// The release got lost
+		endStepDrag();
+		return false;
+	}
+
+	// macOS scrolls horizontally while Shift is held
+	const QPoint angle = we->angleDelta();
+	const int steps = m_wheelSteps.steps(we, angle.y() != 0 ? angle.y() : angle.x());
+	changeDraggedVolume(5 * steps * (we->inverted() ? -1 : 1));
+	we->accept();
+	return true;
+}
+
+
+
+
+void MidiClipView::contextMenuEvent(QContextMenuEvent* cme)
+{
+	if (m_stepDrag.button != Qt::NoButton)
+	{
+		cme->accept();
+		return;
+	}
+	ClipView::contextMenuEvent(cme);
+}
+
+
+
+
 void MidiClipView::mousePressEvent( QMouseEvent * _me )
 {
 	if (!m_clip) { return; }
+	if (m_stepDrag.button != Qt::NoButton)
+	{
+		// Ignore other buttons during a drag, unless its release got lost
+		if (_me->button() != m_stepDrag.button && (_me->buttons() & m_stepDrag.button)) { return; }
+		endStepDrag();
+	}
+
 	const auto pos = position(_me);
 
 	bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
-	const int step = m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern
+	const int step = m_clip->type() == MidiClip::Type::BeatClip && displayPattern
 		? beatStepAt(pos)
 		: -1;
 
-	if (_me->button() == Qt::LeftButton && step >= 0)
+	bool editSteps = _me->button() == Qt::LeftButton;
+#ifdef LMMS_BUILD_APPLE
+	// Qt turns Ctrl+click into a right click on macOS
+	constexpr auto ctrlShift = Qt::MetaModifier | Qt::ShiftModifier;
+	editSteps |= _me->button() == Qt::RightButton && (_me->modifiers() & ctrlShift) == ctrlShift;
+#endif
+
+	if (editSteps && step >= 0)
 
 	// when mouse button is pressed in pattern mode
 
 	{
-		Note * n = m_clip->noteAtStep( step );
+		// Dragging on continues what the click did: drawing from an empty step, erasing from a set one
+		const bool enable = m_clip->noteAtStep(step) == nullptr;
+		m_stepDrag = {_me->button(), step, step, enable};
+		m_stepDrag.covered[step]; // never backed off from, so there is nothing to remember
+		m_wheelSteps.reset();
+		qApp->installEventFilter(this);
 
-		if( n == nullptr )
-		{
-			m_clip->addStepNote( step );
-		}
-		else // note at step found
-		{
-			m_clip->addJournalCheckPoint();
-			m_clip->setStep( step, false );
-		}
-
-		Engine::getSong()->setModified();
-		update();
-
-		if( auto* pr = getGUI()->pianoRollIfCreated(); pr && pr->currentMidiClip() == m_clip )
-		{
-			pr->update();
-		}
+		// The whole drag is a single undo step
+		m_clip->addJournalCheckPoint();
+		m_clip->setStep(step, enable);
+		stepsEdited();
 	}
 	else
 
@@ -535,6 +828,47 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 		ClipView::mousePressEvent( _me );
 	}
 }
+
+
+
+
+void MidiClipView::mouseMoveEvent(QMouseEvent* me)
+{
+	if (!m_clip) { return; }
+	if (m_stepDrag.button == Qt::NoButton)
+	{
+		ClipView::mouseMoveEvent(me);
+		return;
+	}
+	if (!(me->buttons() & m_stepDrag.button))
+	{
+		// The release got lost
+		endStepDrag();
+		return;
+	}
+
+	// Keep going when the cursor leaves the row
+	const QRect row = beatStepRowRect();
+	if (row.isEmpty()) { return; }
+	const int x = std::clamp(position(me).x(), row.left(), row.right());
+	dragStepsTo(beatStepAt(QPoint(x, row.top())), me->modifiers());
+}
+
+
+
+
+void MidiClipView::mouseReleaseEvent(QMouseEvent* me)
+{
+	if (m_stepDrag.button != Qt::NoButton)
+	{
+		if (me->button() != m_stepDrag.button) { return; }
+		endStepDrag();
+	}
+	ClipView::mouseReleaseEvent(me);
+}
+
+
+
 
 void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 {
@@ -546,7 +880,7 @@ void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 		_me->ignore();
 		return;
 	}
-	if( m_clip->m_clipType == MidiClip::Type::MelodyClip || !fixedClips() )
+	if( m_clip->type() == MidiClip::Type::MelodyClip || !fixedClips() )
 	{
 		openInPianoRoll();
 	}
@@ -560,7 +894,7 @@ void MidiClipView::wheelEvent(QWheelEvent * we)
 	if (!m_clip) { we->ignore(); return; }
 	const auto pos = we->position().toPoint();
 	const bool displayPattern = fixedClips() || pixelsPerBar() >= 96;
-	const int step = m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern
+	const int step = m_clip->type() == MidiClip::Type::BeatClip && displayPattern
 		? beatStepAt(pos)
 		: -1;
 
@@ -591,7 +925,7 @@ void MidiClipView::wheelEvent(QWheelEvent * we)
 			}
 
 			Engine::getSong()->setModified();
-			update();
+			emit m_clip->dataChanged();
 			m_clip->updatePatternTrack();
 		}
 		we->accept();
@@ -600,6 +934,41 @@ void MidiClipView::wheelEvent(QWheelEvent * we)
 	{
 		ClipView::wheelEvent(we);
 	}
+}
+
+
+//! A small tag in the top right corner, opposite to the clip's name
+QRect MidiClipView::instanceLabelRect() const
+{
+	QFont labelFont = font();
+	labelFont.setBold(true);
+	const QFontMetrics metrics(labelFont);
+	const int tagHeight = std::min(metrics.height(), height() - 2 * (BORDER_WIDTH + 1));
+	const int available = width() - 2 * (BORDER_WIDTH + 1);
+	const int tagWidth = std::min(std::max(metrics.horizontalAdvance(m_clip->instanceLabel()) + 8, tagHeight),
+		std::max(available, 0));
+	return QRect(width() - BORDER_WIDTH - 1 - tagWidth, BORDER_WIDTH + 1, tagWidth, tagHeight);
+}
+
+
+void MidiClipView::paintInstanceLabel(QPainter& painter, const QColor& color)
+{
+	const QRect tag = instanceLabelRect();
+	if (tag.width() < 6 || tag.height() < 6) { return; }
+
+	painter.save();
+	QFont labelFont = font();
+	labelFont.setBold(true);
+	labelFont.setHintingPreference(QFont::PreferFullHinting);
+	painter.setFont(labelFont);
+	painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+	painter.setPen(QPen(color.lighter(130), 1));
+	painter.setBrush(color.darker(300));
+	painter.drawRoundedRect(QRectF(tag).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+	painter.setPen(textColor());
+	painter.drawText(tag, Qt::AlignCenter,
+		QFontMetrics(labelFont).elidedText(m_clip->instanceLabel(), Qt::ElideRight, tag.width() - 4));
+	painter.restore();
 }
 
 
@@ -644,7 +1013,7 @@ void MidiClipView::paintEvent( QPaintEvent * pe )
 	bool const muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
 	auto* pr = getGUI()->pianoRollIfCreated();
 	bool current = pr && pr->currentMidiClip() == m_clip;
-	bool beatClip = m_clip->m_clipType == MidiClip::Type::BeatClip;
+	bool beatClip = m_clip->type() == MidiClip::Type::BeatClip;
 
 	if( beatClip )
 	{
@@ -691,7 +1060,7 @@ void MidiClipView::paintEvent( QPaintEvent * pe )
 	// TODO Warning! This might cause problems if ClipView::paintTextLabel changes
 	int textBoxHeight = 0;
 	const int textTop = BORDER_WIDTH + 1;
-	if (drawTextBox)
+	if (drawTextBox || (!beatClip && m_clip->isInstance()))
 	{
 		QFont labelFont = this->font();
 		labelFont.setHintingPreference( QFont::PreferFullHinting );
@@ -713,12 +1082,12 @@ void MidiClipView::paintEvent( QPaintEvent * pe )
 	const int x_base = BORDER_WIDTH;
 
 	bool displayPattern = fixedClips() || (pixelsPerBar >= 96 && m_legacySEPattern);
-	NoteVector const & noteCollection = m_clip->m_notes;
+	NoteVector const & noteCollection = m_clip->notes();
 
 	// Beat clip paint event (on BB Editor)
 	if (beatClip && displayPattern)
 	{
-		const int steps = std::max(1, m_clip->m_steps);
+		const int steps = std::max(1, m_clip->steps());
 		const QRectF row = beatStepRowRect();
 		const float cellWidth = row.width() / steps;
 
@@ -741,12 +1110,12 @@ void MidiClipView::paintEvent( QPaintEvent * pe )
 		{
 			float left = static_cast<float>(row.left()) + cellWidth * it;
 			float right = left + cellWidth;
-			left += it % 4 == 0 ? groupGap : gap * 0.5f;
-			right -= it % 4 == 3 ? groupGap : gap * 0.5f;
+			left += it % StepsPerBeat == 0 ? groupGap : gap * 0.5f;
+			right -= it % StepsPerBeat == StepsPerBeat - 1 ? groupGap : gap * 0.5f;
 			const QRectF cell(left, row.top(), right - left, row.height());
 
 			const Note* n = m_clip->noteAtStep(it);
-			const QColor base = (it / 4) % 2 ? m_stepOffLightColor : m_stepOffColor;
+			const QColor base = (it / StepsPerBeat) % 2 ? m_stepOffLightColor : m_stepOffColor;
 
 			if (n)
 			{
@@ -791,8 +1160,8 @@ void MidiClipView::paintEvent( QPaintEvent * pe )
 	else if
 	(
 		!noteCollection.empty() &&
-			(m_clip->m_clipType == MidiClip::Type::MelodyClip ||
-			m_clip->m_clipType == MidiClip::Type::BeatClip)
+			(m_clip->type() == MidiClip::Type::MelodyClip ||
+			m_clip->type() == MidiClip::Type::BeatClip)
 	)
 	{
 		// Compute the minimum and maximum key in the clip
@@ -927,13 +1296,15 @@ void MidiClipView::paintEvent( QPaintEvent * pe )
 	// clip name
 	if (drawTextBox)
 	{
-		paintTextLabel(m_clip->name(), p);
+		paintTextLabel(m_clip->name(), p, m_clip->isInstance() ? instanceLabelRect().width() : 0);
 	}
 
 	if( !( fixedClips() && beatClip ) )
 	{
 		paintClipFrame(p, rect(), c, current);
 	}
+
+	if (m_clip->isInstance()) { paintInstanceLabel(p, c); }
 
 	// draw the 'muted' pixmap only if the clip was manually muted
 	if( m_clip->isMuted() )
@@ -977,7 +1348,7 @@ bool MidiClipView::destructiveSplitClip(const TimePos pos)
 	auto rightClip =  m_clip->clone();
 	rightClip->clearNotes();
 
-	for (Note const* note : m_clip->m_notes)
+	for (Note const* note : m_clip->notes())
 	{
 		if (note->pos() >= internalSplitPos)
 		{
@@ -994,7 +1365,7 @@ bool MidiClipView::destructiveSplitClip(const TimePos pos)
 		}
 	}
 
-	for (Note const* note : m_clip->m_notes)
+	for (Note const* note : m_clip->notes())
 	{
 		if (note->endPos() <= internalSplitPos)
 		{

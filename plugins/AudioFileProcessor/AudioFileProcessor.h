@@ -36,13 +36,14 @@
 
 #include "Instrument.h"
 #include "Sample.h"
+#include "SamplerInterface.h"
 #include "LmmsTypes.h"
 
 
 namespace lmms
 {
 
-class AudioFileProcessor : public Instrument
+class AudioFileProcessor : public Instrument, public SamplerInterface
 {
 	Q_OBJECT
 public:
@@ -59,6 +60,17 @@ public:
 	bool loadSampleBuffer(std::shared_ptr<const SampleBuffer> buffer, const QString& name = {}) override;
 
 	QString nodeName() const override;
+	QString fullDisplayName() const override;
+
+	void setRootKey(int key) override;
+	std::shared_ptr<const SampleBuffer> sourceBuffer() const override { return m_sourceBuffer; }
+	void unload() override;
+	int sliceCount() const override { return sliceMode() ? static_cast<int>(sliceBoundaries().size()) - 1 : 0; }
+
+	//! Whether this is part of another instrument, see SamplerInterface
+	bool embedded() const { return m_rootKey.load(std::memory_order_relaxed) >= 0; }
+	//! The key that plays the sample unchanged, or the first slice
+	int rootKey() const;
 
 	auto beatLen(NotePlayHandle* note) const -> f_cnt_t override;
 
@@ -66,9 +78,9 @@ public:
 
 	gui::PluginView* instantiateView( QWidget * _parent ) override;
 
-	Sample const & sample() const { return m_sample; }
+	Sample const & sample() const override { return m_sample; }
 
-	FloatModel & ampModel() { return m_ampModel; }
+	FloatModel & ampModel() override { return m_ampModel; }
 	FloatModel & startPointModel() { return m_startPointModel; }
 	FloatModel & endPointModel() { return m_endPointModel; }
 	FloatModel & loopPointModel() { return m_loopPointModel; }
@@ -83,13 +95,13 @@ public:
 	IntModel & sliceMethodModel() { return m_sliceMethodModel; }
 	FloatModel & sliceSensitivityModel() { return m_sliceSensitivityModel; }
 	IntModel & sliceDivisionModel() { return m_sliceDivisionModel; }
-	BoolModel & oneShotModel() { return m_oneShotModel; }
+	BoolModel & oneShotModel() override { return m_oneShotModel; }
 	BoolModel & chokeModel() { return m_chokeModel; }
 	BoolModel & snapModel() { return m_snapModel; }
 	FloatModel & fadeInModel() { return m_fadeInModel; }
 	FloatModel & fadeOutModel() { return m_fadeOutModel; }
-	FloatModel & transposeModel() { return m_transposeModel; }
-	FloatModel & tuneModel() { return m_tuneModel; }
+	FloatModel & transposeModel() override { return m_transposeModel; }
+	FloatModel & tuneModel() override { return m_tuneModel; }
 
 	enum class Mode { Classic, Slice };
 	enum class SliceMethod { Transients, Beats, Manual };
@@ -116,8 +128,8 @@ public:
 	void stepSampleFile(int direction);
 
 	//! Frame and counter of the most recently rendered note, for the playback cursor
-	int playFrame() const { return m_playFrame.load(std::memory_order_relaxed); }
-	unsigned playTick() const { return m_playTick.load(std::memory_order_relaxed); }
+	int playFrame() const override { return m_playFrame.load(std::memory_order_relaxed); }
+	unsigned playTick() const override { return m_playTick.load(std::memory_order_relaxed); }
 	int playKey() const { return m_playKey.load(std::memory_order_relaxed); }
 
 	//! Guess the tempo of a loop from a "... 140 BPM" style file name or from its length
@@ -153,6 +165,8 @@ private:
 	//! Derive the playback sample from the source: time-stretch to the song tempo (warp)
 	//! and bake the loop crossfade into the loop end
 	void rebuildPlaybackSample();
+	//! Frequency of notes on the root key when nothing bends them
+	float rootFrequency() const;
 	bool crossfadeActive() const;
 	bool oneShotActive() const;
 	void updateSlices();
@@ -202,6 +216,7 @@ private:
 	std::atomic<int> m_playFrame = 0;
 	std::atomic<unsigned> m_playTick = 0;
 	std::atomic<int> m_playKey = -1;
+	std::atomic<int> m_rootKey = -1; //!< negative unless embedded
 } ;
 
 } // namespace lmms

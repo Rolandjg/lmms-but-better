@@ -140,6 +140,10 @@ private:
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
 
+	//! Whether the instrument view brings its own keyboard, which replaces ours on the plugin tab
+	bool instrumentHasKeyboard() const;
+	void updatePianoVisibility();
+
 	InstrumentTrack * m_track;
 	InstrumentTrackView * m_itv;
 

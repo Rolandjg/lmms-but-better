@@ -27,26 +27,104 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 #include <QDomElement>
+#include <QPointer>
+#include <QSet>
+#include <QUuid>
 
+#include "AudioEngine.h"
 #include "GuiApplication.h"
 #include "InstrumentTrack.h"
 #include "MidiClipView.h"
 #include "PatternStore.h"
 #include "PianoRoll.h"
+#include "ProjectJournal.h"
 
 
 
 namespace lmms
 {
 
+namespace
+{
+
+// These are never destroyed, as clips may outlive other static objects
+
+//! Clips on tracks by MidiClip::m_instanceSourceId
+QHash<quint64, MidiClip*>& clipsById()
+{
+	static auto clips = new QHash<quint64, MidiClip*>;
+	return *clips;
+}
+
+//! Distinguishes the source IDs of this process from those of other LMMS instances
+const QString& processId()
+{
+	static const auto id = new QString(QUuid::createUuid().toString(QUuid::WithoutBraces));
+	return *id;
+}
+
+quint64 nextSourceId()
+{
+	static quint64 lastId = 0;
+	return ++lastId;
+}
+
+//! 0 -> A, 25 -> Z, 26 -> AA, 27 -> AB, ...
+QString labelForIndex(int index)
+{
+	QString label;
+	for (++index; index > 0; index = (index - 1) / 26)
+	{
+		label.prepend(QChar('A' + (index - 1) % 26));
+	}
+	return label;
+}
+
+//! Maps saved instance and family IDs to those of the duplicates while a DuplicationScope is alive
+QHash<QString, QString>* s_duplicatedIds = nullptr;
+
+} // namespace
+
+
+MidiClip::Content::~Content()
+{
+	for (Note* note : notes) { delete note; }
+}
+
+
+class MidiClip::ContentLock
+{
+public:
+	explicit ContentLock(const Content& content)
+	{
+		for (const MidiClip* clip : content.clips) { m_tracks.push_back(clip->instrumentTrack()); }
+		// The tracks' locks are not recursive, and a fixed order rules out deadlocks
+		std::sort(m_tracks.begin(), m_tracks.end(), std::less<Track*>());
+		m_tracks.erase(std::unique(m_tracks.begin(), m_tracks.end()), m_tracks.end());
+		for (Track* track : m_tracks) { track->lock(); }
+	}
+	~ContentLock()
+	{
+		for (Track* track : m_tracks) { track->unlock(); }
+	}
+	ContentLock(const ContentLock&) = delete;
+	ContentLock& operator=(const ContentLock&) = delete;
+
+private:
+	std::vector<Track*> m_tracks;
+};
+
+
 MidiClip::MidiClip( InstrumentTrack * _instrument_track ) :
 	Clip( _instrument_track ),
 	m_instrumentTrack( _instrument_track ),
-	m_clipType( Type::BeatClip ),
-	m_steps( TimePos::stepsPerBar() )
+	m_content(std::make_shared<Content>()),
+	m_instanceSourceId(nextSourceId())
 {
+	m_content->steps = TimePos::stepsPerBar();
 	if (_instrument_track->trackContainer()	== Engine::patternStore())
 	{
 		resizeToFirstTrack();
@@ -60,28 +138,383 @@ MidiClip::MidiClip( InstrumentTrack * _instrument_track ) :
 MidiClip::MidiClip( const MidiClip& other ) :
 	Clip(other),
 	m_instrumentTrack( other.m_instrumentTrack ),
-	m_clipType( other.m_clipType ),
-	m_steps( other.m_steps )
+	m_content(copyContent(*other.m_content)),
+	m_instanceSourceId(nextSourceId())
 {
-	for (const auto& note : other.m_notes)
-	{
-		m_notes.push_back(note->clone());
-	}
-
 	init();
 }
+
+
+MidiClip* MidiClip::clone()
+{
+	// The base constructor already adds the copy to the track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
+	return new MidiClip(*this);
+}
+
+
 
 
 MidiClip::~MidiClip()
 {
 	emit destroyedMidiClip( this );
 
-	for (const auto& note : m_notes)
+	clipsById().remove(m_instanceSourceId);
+	// The track may be locked here, so this must not lock it. Callers make sure that the clip is not playing.
+	auto& clips = m_content->clips;
+	clips.erase(std::remove(clips.begin(), clips.end(), this), clips.end());
+}
+
+
+
+
+std::shared_ptr<MidiClip::Content> MidiClip::copyContent(const Content& other)
+{
+	auto content = std::make_shared<Content>();
+	content->notes.reserve(other.notes.size());
+	for (const Note* note : other.notes) { content->notes.push_back(note->clone()); }
+	content->steps = other.steps;
+	content->type = other.type;
+	return content;
+}
+
+
+
+
+void MidiClip::setContent(std::shared_ptr<Content> content)
+{
+	if (content == m_content) { return; }
+
+	// Keep the old notes alive until everybody has let go of them
+	const auto oldContent = m_content;
+	auto& oldClips = oldContent->clips;
+	oldClips.erase(std::remove(oldClips.begin(), oldClips.end(), this), oldClips.end());
+
+	instrumentTrack()->lock();
+	m_content = std::move(content);
+	instrumentTrack()->unlock();
+	m_content->clips.push_back(this);
+
+	// The other clips of both families still have the notes they had
+	emit notesReset();
+}
+
+
+
+
+template<typename F>
+void MidiClip::forEachInstance(F f)
+{
+	// The callback may lead to clips being deleted
+	const auto content = m_content;
+	std::vector<QPointer<MidiClip>> clips(content->clips.begin(), content->clips.end());
+	for (const auto& clip : clips)
 	{
-		delete note;
+		if (clip) { f(clip.data()); }
+	}
+}
+
+
+
+
+void MidiClip::relayDataChanged()
+{
+	const auto content = m_content;
+	// The other clips' signals end up here as well
+	if (content->clips.size() < 2 || content->relaying) { return; }
+
+	content->relaying = true;
+	forEachInstance([this](MidiClip* clip)
+	{
+		if (clip == this) { return; }
+		emit clip->dataChanged();
+		clip->updatePatternTrack();
+	});
+	content->relaying = false;
+}
+
+
+
+
+void MidiClip::notifyNotesReset()
+{
+	forEachInstance([](MidiClip* clip) { emit clip->notesReset(); });
+}
+
+
+
+
+MidiClip::Content* MidiClip::findContent(const QString& id)
+{
+	if (id.isEmpty()) { return nullptr; }
+	for (const MidiClip* clip : std::as_const(clipsById()))
+	{
+		if (clip->m_content->id == id) { return clip->m_content.get(); }
+	}
+	return nullptr;
+}
+
+
+
+
+std::shared_ptr<MidiClip::Family> MidiClip::findFamily(const QString& id)
+{
+	if (id.isEmpty()) { return nullptr; }
+	for (const MidiClip* clip : std::as_const(clipsById()))
+	{
+		if (clip->isInstance() && clip->m_content->family->id == id) { return clip->m_content->family; }
+	}
+	return nullptr;
+}
+
+
+
+
+std::vector<MidiClip::InstanceFamily> MidiClip::instanceFamilies()
+{
+	// Families are found through their clips, so there is nothing to clean up when the last clip is gone
+	std::unordered_map<const Family*, std::unordered_map<const Content*, const MidiClip*>> firstClips;
+	for (const MidiClip* clip : std::as_const(clipsById()))
+	{
+		if (!clip->isInstance()) { continue; }
+		const MidiClip*& first = firstClips[clip->m_content->family.get()][clip->m_content.get()];
+		if (!first || clip->startPosition() < first->startPosition()
+			|| (clip->startPosition() == first->startPosition() && clip->m_instanceSourceId < first->m_instanceSourceId))
+		{
+			first = clip;
+		}
 	}
 
-	m_notes.clear();
+	std::vector<InstanceFamily> families;
+	for (const auto& [family, contents] : firstClips)
+	{
+		InstanceFamily result{family->label, 0, {}};
+		for (const auto& [content, first] : contents)
+		{
+			const int count = static_cast<int>(content->clips.size());
+			result.clipCount += count;
+			result.parts.push_back({content->id, count, first});
+		}
+		std::sort(result.parts.begin(), result.parts.end(), [](const InstancePart& a, const InstancePart& b)
+		{
+			const int posA = a.firstClip->startPosition(), posB = b.firstClip->startPosition();
+			return posA != posB ? posA < posB : a.firstClip->m_instanceSourceId < b.firstClip->m_instanceSourceId;
+		});
+		families.push_back(std::move(result));
+	}
+	std::sort(families.begin(), families.end(), [](const InstanceFamily& a, const InstanceFamily& b)
+	{
+		return a.label.size() != b.label.size() ? a.label.size() < b.label.size() : a.label < b.label;
+	});
+	return families;
+}
+
+
+
+
+QString MidiClip::freeLabel(const QString& wanted, const Family* self)
+{
+	QSet<QString> used;
+	for (const MidiClip* clip : std::as_const(clipsById()))
+	{
+		const Family* family = clip->m_content->family.get();
+		if (family && family != self) { used.insert(family->label); }
+	}
+	if (!wanted.isEmpty() && !used.contains(wanted)) { return wanted; }
+
+	int index = 0;
+	while (used.contains(labelForIndex(index))) { ++index; }
+	return labelForIndex(index);
+}
+
+
+
+
+void MidiClip::setFamilyLabel(const std::shared_ptr<Family>& family, const QString& label)
+{
+	if (family->label == label) { return; }
+	family->label = label;
+
+	// One clip of each part is enough, as it notifies its instances
+	std::unordered_set<const Content*> seen;
+	std::vector<QPointer<MidiClip>> clips;
+	for (MidiClip* clip : std::as_const(clipsById()))
+	{
+		if (clip->m_content->family == family && seen.insert(clip->m_content.get()).second) { clips.emplace_back(clip); }
+	}
+	for (const auto& clip : clips)
+	{
+		if (clip) { emit clip->dataChanged(); }
+	}
+}
+
+
+
+
+void MidiClip::startInstances(const QString& id, const QString& familyId, const QString& label)
+{
+	auto family = findFamily(familyId);
+	if (!family)
+	{
+		family = std::make_shared<Family>();
+		family->id = familyId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : familyId;
+		family->label = freeLabel(label, nullptr);
+	}
+	m_content->id = id.isEmpty() || findContent(id) ? QUuid::createUuid().toString(QUuid::WithoutBraces) : id;
+	m_content->family = std::move(family);
+	emit dataChanged();
+}
+
+
+
+
+void MidiClip::makeInstanceOf(MidiClip* source)
+{
+	if (source == this) { return; }
+	if (!source->isInstance()) { source->startInstances({}, {}, {}); }
+	joinInstances(source->instanceId());
+}
+
+
+
+
+bool MidiClip::joinInstances(const QString& id)
+{
+	const Content* content = findContent(id);
+	if (!content) { return false; }
+	if (content == m_content.get()) { return true; }
+
+	setContent(content->clips.front()->m_content);
+	updateOwnLength();
+	emit dataChanged();
+	return true;
+}
+
+
+
+
+void MidiClip::startNewFamily(const std::vector<MidiClip*>& clips)
+{
+	// Choose the label before any clip leaves its family. Otherwise it could be one that just became free,
+	// and undoing could not give it back to the old family.
+	const QString label = freeLabel({}, nullptr);
+	const QString familyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+
+	std::vector<std::pair<std::shared_ptr<Content>, MidiClip*>> moved;
+	for (MidiClip* clip : clips)
+	{
+		const auto oldContent = clip->m_content;
+		const auto linked = std::find_if(moved.begin(), moved.end(),
+			[&oldContent](const auto& entry) { return entry.first == oldContent; });
+		if (linked != moved.end())
+		{
+			clip->joinInstances(linked->second->instanceId());
+			continue;
+		}
+		clip->makeUnique();
+		clip->startInstances({}, familyId, label);
+		moved.emplace_back(oldContent, clip);
+	}
+}
+
+
+
+
+void MidiClip::makeUnique()
+{
+	if (!isInstance()) { return; }
+	setContent(copyContent(*m_content));
+	emit dataChanged();
+}
+
+
+
+
+bool MidiClip::setInstanceLabel(const QString& label)
+{
+	const QString wanted = label.trimmed();
+	if (!isInstance() || wanted.isEmpty() || freeLabel(wanted, m_content->family.get()) != wanted) { return false; }
+	setFamilyLabel(m_content->family, wanted);
+	return true;
+}
+
+
+
+
+void MidiClip::saveInstanceSource(QDomElement& element, const QString& newFamilyId) const
+{
+	element.setAttribute("instanceprocess", processId());
+	element.setAttribute("instancesource", QString::number(m_instanceSourceId));
+	element.setAttribute("instancenewfamily", newFamilyId);
+	// If the source is gone when pasting, the pasted clips use these, so that they get linked to each other even
+	// if they are pasted one by one
+	element.setAttribute("instanceid",
+		isInstance() ? instanceId() : QUuid::createUuid().toString(QUuid::WithoutBraces));
+	element.setAttribute("instancefamily", isInstance() ? m_content->family->id : newFamilyId);
+}
+
+
+
+
+MidiClip* MidiClip::findInstanceSource(const QDomElement& element)
+{
+	if (element.attribute("instanceprocess") != processId()) { return nullptr; }
+	return clipsById().value(element.attribute("instancesource").toULongLong(), nullptr);
+}
+
+
+
+
+void MidiClip::makeInstanceOfCopied(const QDomElement& element)
+{
+	if (auto source = findInstanceSource(element))
+	{
+		if (source == this) { return; }
+		// Clips that were copied together end up in the same family
+		if (!source->isInstance()) { source->startInstances({}, element.attribute("instancenewfamily"), {}); }
+		makeInstanceOf(source);
+	}
+	else if (const QString id = element.attribute("instanceid"); !joinInstances(id) && !isInstance())
+	{
+		startInstances(id, element.attribute("instancefamily"), {});
+	}
+}
+
+
+
+
+MidiClip::DuplicationScope::DuplicationScope() :
+	m_outermost(s_duplicatedIds == nullptr)
+{
+	if (m_outermost) { s_duplicatedIds = new QHash<QString, QString>; }
+}
+
+
+MidiClip::DuplicationScope::~DuplicationScope()
+{
+	if (!m_outermost) { return; }
+	const auto ids = *s_duplicatedIds;
+	delete s_duplicatedIds;
+	s_duplicatedIds = nullptr;
+
+	// A duplicate with nothing to be linked to is an ordinary clip
+	for (const QString& id : ids)
+	{
+		if (const Content* content = findContent(id); content && content->clips.size() == 1)
+		{
+			content->clips.front()->makeUnique();
+		}
+	}
+}
+
+
+
+
+void MidiClip::removedFromTrack()
+{
+	// The clip may stay around until the event loop deletes it, but must not keep its family alive
+	clipsById().remove(m_instanceSourceId);
+	if (isInstance()) { setContent(copyContent(*m_content)); }
 }
 
 
@@ -102,7 +535,7 @@ void MidiClip::resizeToFirstTrack()
 				const auto currentClipIt = std::find(instrumentTrackClips.begin(), instrumentTrackClips.end(), this);
 				unsigned int currentClip = currentClipIt != instrumentTrackClips.end() ?
 					std::distance(instrumentTrackClips.begin(), currentClipIt) : -1;
-				m_steps = static_cast<MidiClip*>(track->getClip(currentClip))->m_steps;
+				m_content->steps = static_cast<MidiClip*>(track->getClip(currentClip))->steps();
 			}
 			break;
 		}
@@ -114,6 +547,9 @@ void MidiClip::resizeToFirstTrack()
 
 void MidiClip::init()
 {
+	m_content->clips.push_back(this);
+	clipsById().insert(m_instanceSourceId, this);
+	connect(this, &Model::dataChanged, this, &MidiClip::relayDataChanged);
 	connect(Engine::getSong(), &Song::timeSignatureChanged, this, &MidiClip::changeTimeSignature);
 	if (getTrack()->trackContainer() != Engine::patternStore())
 	{
@@ -128,6 +564,14 @@ void MidiClip::init()
 
 void MidiClip::updateLength()
 {
+	forEachInstance([](MidiClip* clip) { clip->updateOwnLength(); });
+}
+
+
+
+
+void MidiClip::updateOwnLength()
+{
 	// If the clip hasn't already been manually resized, automatically resize it.
 	if (getAutoResize())
 	{
@@ -139,7 +583,7 @@ void MidiClip::updateLength()
 		}
 		tick_t max_length = TimePos::ticksPerBar();
 
-		for (const auto& note : m_notes)
+		for (const auto& note : m_content->notes)
 		{
 			if (note->length() > 0)
 			{
@@ -160,7 +604,7 @@ TimePos MidiClip::beatClipLength() const
 {
 	tick_t max_length = TimePos::ticksPerBar();
 
-	for (const auto& note : m_notes)
+	for (const auto& note : m_content->notes)
 	{
 		if (note->type() == Note::Type::Step)
 		{
@@ -168,9 +612,9 @@ TimePos MidiClip::beatClipLength() const
 		}
 	}
 
-	if (m_steps != TimePos::stepsPerBar())
+	if (m_content->steps != TimePos::stepsPerBar())
 	{
-		max_length = m_steps * TimePos::ticksPerBar() / TimePos::stepsPerBar();
+		max_length = m_content->steps * TimePos::ticksPerBar() / TimePos::stepsPerBar();
 	}
 
 	return TimePos{max_length}.nextFullBar() * TimePos::ticksPerBar();
@@ -187,9 +631,10 @@ Note * MidiClip::addNote( const Note & _new_note, const bool _quant_pos )
 		new_note->quantizePos(gui::getGUI()->pianoRoll()->quantization());
 	}
 
-	instrumentTrack()->lock();
-	m_notes.insert(std::upper_bound(m_notes.begin(), m_notes.end(), new_note, Note::lessThan), new_note);
-	instrumentTrack()->unlock();
+	{
+		ContentLock lock(*m_content);
+		m_content->notes.insert(std::upper_bound(m_content->notes.begin(), m_content->notes.end(), new_note, Note::lessThan), new_note);
+	}
 
 	checkType();
 	updateLength();
@@ -204,10 +649,12 @@ Note * MidiClip::addNote( const Note & _new_note, const bool _quant_pos )
 
 NoteVector::const_iterator MidiClip::removeNote(NoteVector::const_iterator it)
 {
-	instrumentTrack()->lock();
-	delete *it;
-	auto new_it = m_notes.erase(it);
-	instrumentTrack()->unlock();
+	NoteVector::const_iterator new_it;
+	{
+		ContentLock lock(*m_content);
+		delete *it;
+		new_it = m_content->notes.erase(it);
+	}
 
 	checkType();
 	updateLength();
@@ -218,16 +665,16 @@ NoteVector::const_iterator MidiClip::removeNote(NoteVector::const_iterator it)
 
 NoteVector::const_iterator MidiClip::removeNote(Note* note)
 {
-	instrumentTrack()->lock();
-
-	auto it = std::find(m_notes.begin(), m_notes.end(), note);
-	if (it != m_notes.end())
+	NoteVector::iterator it;
 	{
-		delete *it;
-		it = m_notes.erase(it);
+		ContentLock lock(*m_content);
+		it = std::find(m_content->notes.begin(), m_content->notes.end(), note);
+		if (it != m_content->notes.end())
+		{
+			delete *it;
+			it = m_content->notes.erase(it);
+		}
 	}
-
-	instrumentTrack()->unlock();
 
 	checkType();
 	updateLength();
@@ -250,25 +697,25 @@ NoteVector MidiClip::replaceNotes(const NoteVector& toRemove, const std::vector<
 	NoteVector deleted;
 	deleted.reserve(toRemove.size());
 
-	instrumentTrack()->lock();
-
-	auto writeIt = m_notes.begin();
-	for (Note* note : m_notes)
 	{
-		if (removeSet.contains(note))
-		{
-			deleted.push_back(note);
-		}
-		else
-		{
-			*writeIt++ = note;
-		}
-	}
-	m_notes.erase(writeIt, m_notes.end());
-	m_notes.insert(m_notes.end(), added.begin(), added.end());
-	std::sort(m_notes.begin(), m_notes.end(), Note::lessThan);
+		ContentLock lock(*m_content);
 
-	instrumentTrack()->unlock();
+		auto writeIt = m_content->notes.begin();
+		for (Note* note : m_content->notes)
+		{
+			if (removeSet.contains(note))
+			{
+				deleted.push_back(note);
+			}
+			else
+			{
+				*writeIt++ = note;
+			}
+		}
+		m_content->notes.erase(writeIt, m_content->notes.end());
+		m_content->notes.insert(m_content->notes.end(), added.begin(), added.end());
+		std::sort(m_content->notes.begin(), m_content->notes.end(), Note::lessThan);
+	}
 
 	for (Note* note : deleted)
 	{
@@ -330,7 +777,7 @@ std::vector<Note> MidiClip::buildChoppedNotes(const std::vector<Note>& originals
 // Returns a pointer to the note at specified step, or nullptr if note doesn't exist
 Note * MidiClip::noteAtStep(int step)
 {
-	for (const auto& note : m_notes)
+	for (const auto& note : m_content->notes)
 	{
 		if (note->pos() == TimePos::stepPosition(step)
 			&& note->type() == Note::Type::Step)
@@ -345,8 +792,9 @@ Note * MidiClip::noteAtStep(int step)
 
 void MidiClip::rearrangeAllNotes()
 {
+	ContentLock lock(*m_content);
 	// sort notes by start time
-	std::sort(m_notes.begin(), m_notes.end(), Note::lessThan);
+	std::sort(m_content->notes.begin(), m_content->notes.end(), Note::lessThan);
 }
 
 
@@ -354,11 +802,12 @@ void MidiClip::rearrangeAllNotes()
 void MidiClip::clearNotes()
 {
 	NoteVector oldNotes;
-	instrumentTrack()->lock();
-	oldNotes.swap(m_notes);
-	instrumentTrack()->unlock();
+	{
+		ContentLock lock(*m_content);
+		oldNotes.swap(m_content->notes);
+	}
 
-	emit notesReset();
+	notifyNotesReset();
 
 	for (Note* note : oldNotes)
 	{
@@ -504,7 +953,7 @@ void MidiClip::setType( Type _new_clip_type )
 	if( _new_clip_type == Type::BeatClip ||
 				_new_clip_type == Type::MelodyClip )
 	{
-		m_clipType = _new_clip_type;
+		m_content->type = _new_clip_type;
 	}
 }
 
@@ -514,7 +963,7 @@ void MidiClip::setType( Type _new_clip_type )
 void MidiClip::checkType()
 {
 	// If all notes are StepNotes, we have a BeatClip
-	const auto beatClip = std::all_of(m_notes.begin(), m_notes.end(), [](auto note) { return note->type() == Note::Type::Step; });
+	const auto beatClip = std::all_of(m_content->notes.begin(), m_content->notes.end(), [](auto note) { return note->type() == Note::Type::Step; });
 
 	setType(beatClip ? Type::BeatClip : Type::MelodyClip);
 }
@@ -522,7 +971,7 @@ void MidiClip::checkType()
 
 void MidiClip::exportToXML(QDomDocument& doc, QDomElement& midiClipElement, bool onlySelectedNotes)
 {
-	midiClipElement.setAttribute("type", static_cast<int>(m_clipType));
+	midiClipElement.setAttribute("type", static_cast<int>(m_content->type));
 	midiClipElement.setAttribute("name", name());
 	midiClipElement.setAttribute("autoresize", QString::number(getAutoResize()));
 	midiClipElement.setAttribute("off", startTimeOffset());
@@ -544,11 +993,11 @@ void MidiClip::exportToXML(QDomDocument& doc, QDomElement& midiClipElement, bool
 		midiClipElement.setAttribute("pos", startPosition());
 	}
 	midiClipElement.setAttribute("muted", isMuted());
-	midiClipElement.setAttribute("steps", m_steps);
+	midiClipElement.setAttribute("steps", m_content->steps);
 	midiClipElement.setAttribute("len", length());
 
 	// now save settings of all notes
-	for (auto& note : m_notes)
+	for (auto& note : m_content->notes)
 	{
 		if (!onlySelectedNotes || note->selected())
 		{
@@ -561,6 +1010,68 @@ void MidiClip::exportToXML(QDomDocument& doc, QDomElement& midiClipElement, bool
 void MidiClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 {
 	exportToXML(_doc, _this);
+	if (_doc.documentElement().attribute("type") == "journaldata")
+	{
+		// Undoing recreates the clips of a track. They must still be found as the source of copied clips.
+		_this.setAttribute("instancesource", QString::number(m_instanceSourceId));
+	}
+	if (isInstance())
+	{
+		// Every instance saves the notes as well, so it can be restored on its own and older versions can read it
+		_this.setAttribute("instanceid", m_content->id);
+		_this.setAttribute("instancefamily", m_content->family->id);
+		_this.setAttribute("instancelabel", m_content->family->label);
+	}
+}
+
+
+
+
+bool MidiClip::restoreFamily(const QDomElement& element)
+{
+	const bool undoing = Engine::projectJournal()->isRestoring();
+	QString id = element.attribute("instanceid");
+	// At first, every family had just one part and no ID of its own
+	QString familyId = element.attribute("instancefamily", id);
+	if (!undoing && !Engine::getSong()->isLoadingProject() && !id.isEmpty())
+	{
+		// This is a copy, which must not be linked to the original or overwrite its notes
+		if (s_duplicatedIds)
+		{
+			for (QString* savedId : {&id, &familyId})
+			{
+				auto& newId = (*s_duplicatedIds)[*savedId];
+				if (newId.isEmpty()) { newId = QUuid::createUuid().toString(QUuid::WithoutBraces); }
+				*savedId = newId;
+			}
+		}
+		else { id.clear(); }
+	}
+
+	if (id.isEmpty())
+	{
+		if (isInstance()) { setContent(std::make_shared<Content>()); }
+		return true;
+	}
+
+	const QString label = element.attribute("instancelabel");
+	if (instanceId() != id)
+	{
+		if (const Content* content = findContent(id))
+		{
+			setContent(content->clips.front()->m_content);
+			// When loading, all instances were saved with the same notes
+			if (!undoing) { return false; }
+		}
+		else
+		{
+			if (isInstance()) { setContent(std::make_shared<Content>()); }
+			startInstances(id, familyId, label);
+		}
+	}
+	// Undoing a change of the notes or the label through one instance undoes it for all that share it
+	if (undoing) { setFamilyLabel(m_content->family, freeLabel(label, m_content->family.get())); }
+	return true;
 }
 
 
@@ -568,8 +1079,29 @@ void MidiClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 void MidiClip::loadSettings( const QDomElement & _this )
 {
-	m_clipType = static_cast<Type>( _this.attribute( "type"
-								).toInt() );
+	if (const auto id = _this.attribute("instancesource").toULongLong();
+		id != 0 && Engine::projectJournal()->isRestoring() && !clipsById().contains(id))
+	{
+		clipsById().remove(m_instanceSourceId);
+		m_instanceSourceId = id;
+		clipsById().insert(id, this);
+	}
+	loadFromXML(_this, restoreFamily(_this));
+}
+
+
+
+
+void MidiClip::importFromXML(const QDomElement& midiClipElement)
+{
+	loadFromXML(midiClipElement, true);
+}
+
+
+
+
+void MidiClip::loadFromXML(const QDomElement& _this, bool withContent)
+{
 	setName( _this.attribute( "name" ) );
 
 	if (_this.hasAttribute("color"))
@@ -586,46 +1118,53 @@ void MidiClip::loadSettings( const QDomElement & _this )
 		toggleMute();
 	}
 
-	NoteVector newNotes;
-	QDomNode node = _this.firstChild();
-	while( !node.isNull() )
+	if (withContent)
 	{
-		if( node.isElement() &&
-			!node.toElement().attribute( "metadata" ).toInt() )
+		NoteVector newNotes;
+		QDomNode node = _this.firstChild();
+		while( !node.isNull() )
 		{
-			auto n = new Note;
-			n->restoreState( node.toElement() );
-			newNotes.push_back( n );
+			if( node.isElement() &&
+				!node.toElement().attribute( "metadata" ).toInt() )
+			{
+				auto n = new Note;
+				n->restoreState( node.toElement() );
+				newNotes.push_back( n );
+			}
+			node = node.nextSibling();
 		}
-		node = node.nextSibling();
+
+		NoteVector oldNotes;
+		{
+			ContentLock lock(*m_content);
+			oldNotes.swap(m_content->notes);
+			m_content->notes.swap(newNotes);
+		}
+
+		notifyNotesReset();
+
+		for (Note* note : oldNotes)
+		{
+			delete note;
+		}
+
+		m_content->steps = _this.attribute( "steps" ).toInt();
+		if( m_content->steps == 0 )
+		{
+			m_content->steps = TimePos::stepsPerBar();
+		}
+
+		checkType();
+
+		// The length of this clip is restored below
+		forEachInstance([this](MidiClip* clip) { if (clip != this) { clip->updateOwnLength(); } });
 	}
-
-	NoteVector oldNotes;
-	instrumentTrack()->lock();
-	oldNotes.swap(m_notes);
-	m_notes.swap(newNotes);
-	instrumentTrack()->unlock();
-
-	emit notesReset();
-
-	for (Note* note : oldNotes)
-	{
-		delete note;
-	}
-
-	m_steps = _this.attribute( "steps" ).toInt();
-	if( m_steps == 0 )
-	{
-		m_steps = TimePos::stepsPerBar();
-	}
-
-	checkType();
 
 	int len = _this.attribute("len").toInt();
 	if (len <= 0)
 	{
 		// TODO: Handle with an upgrade method
-		updateLength();
+		updateOwnLength();
 	}
 	else
 	{
@@ -679,15 +1218,15 @@ void MidiClip::clear()
 
 void MidiClip::addSteps()
 {
-	m_steps += TimePos::stepsPerBar();
+	m_content->steps += TimePos::stepsPerBar();
 	updateLength();
 	emit dataChanged();
 }
 
 void MidiClip::cloneSteps()
 {
-	int oldLength = m_steps;
-	m_steps *= 2; // cloning doubles the track
+	int oldLength = m_content->steps;
+	m_content->steps *= 2; // cloning doubles the track
 	for(int i = 0; i < oldLength; ++i )
 	{
 		Note *toCopy = noteAtStep( i );
@@ -711,13 +1250,13 @@ void MidiClip::cloneSteps()
 void MidiClip::removeSteps()
 {
 	int n = TimePos::stepsPerBar();
-	if( n < m_steps )
+	if( n < m_content->steps )
 	{
-		for( int i = m_steps - n; i < m_steps; ++i )
+		for( int i = m_content->steps - n; i < m_content->steps; ++i )
 		{
 			setStep( i, false );
 		}
-		m_steps -= n;
+		m_content->steps -= n;
 		updateLength();
 		emit dataChanged();
 	}
@@ -754,7 +1293,7 @@ void MidiClip::updatePatternTrack()
 
 bool MidiClip::empty()
 {
-	for (const auto& note : m_notes)
+	for (const auto& note : m_content->notes)
 	{
 		if (note->length() != 0)
 		{
@@ -770,7 +1309,7 @@ bool MidiClip::empty()
 void MidiClip::changeTimeSignature()
 {
 	TimePos last_pos = TimePos::ticksPerBar() - 1;
-	for (const auto& note : m_notes)
+	for (const auto& note : m_content->notes)
 	{
 		if (note->length() < 0 && note->pos() > last_pos)
 		{
@@ -778,9 +1317,9 @@ void MidiClip::changeTimeSignature()
 		}
 	}
 	last_pos = last_pos.nextFullBar() * TimePos::ticksPerBar();
-	m_steps = std::max<tick_t>(TimePos::stepsPerBar(),
+	m_content->steps = std::max<tick_t>(TimePos::stepsPerBar(),
 				last_pos.getBar() * TimePos::stepsPerBar());
-	updateLength();
+	updateOwnLength(); // every instance gets the signal
 }
 
 

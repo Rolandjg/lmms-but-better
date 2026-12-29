@@ -83,13 +83,13 @@ constexpr float CurveBendFineScale = 3.0f;
 constexpr float CurveZeroDetent = 0.04f;
 constexpr int CurveStepPx = 2;
 
-const QColor ActiveLineColor(255, 98, 76);
-const QColor ActiveNodeFill(255, 134, 116);
+const QColor ActiveLineColor(29, 226, 118);
+const QColor ActiveNodeFill(110, 238, 168);
 const QColor BendHandleColor(125, 224, 255);
 const QColor SelectionAccent(125, 224, 255);
 const QColor MutedLineColor(148, 154, 164);
 const QColor GhostLineColor(255, 255, 255, 44);
-const QColor PreviewLineColor(255, 120, 98, 195);
+const QColor PreviewLineColor(86, 234, 153, 195);
 
 // Remembered shape span (in half-bars: 1 = 1/2 bar, 2 = 1 bar, 4 = 2 bars, 8 = 4 bars)
 int s_shapeLengthHalfBars = 2;

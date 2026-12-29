@@ -27,6 +27,8 @@
 #include "AutomationTrack.h"
 
 #include "AutomationTrackView.h"
+#include "AudioEngine.h"
+#include "Engine.h"
 #include "AutomationClip.h"
 
 namespace lmms
@@ -58,6 +60,8 @@ gui::TrackView* AutomationTrack::createView( gui::TrackContainerView* tcv )
 
 Clip* AutomationTrack::createClip(const TimePos & pos)
 {
+	// The base constructor already adds the clip to this track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	auto p = new AutomationClip(this);
 	// New clips draw smooth curves; loaded and pasted ones get their own type back from restoreState()
 	p->setProgressionType(AutomationClip::ProgressionType::CubicHermite);

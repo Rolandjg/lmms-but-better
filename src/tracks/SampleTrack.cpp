@@ -27,6 +27,7 @@
 
 #include <QDomElement>
 
+#include "AudioEngine.h"
 #include "EffectChain.h"
 #include "Mixer.h"
 #include "panning.h"
@@ -80,6 +81,8 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	class PatternTrack * pattern_track = nullptr;
 	if( _clip_num >= 0 )
 	{
+		// getClip() would create a missing clip, which must not happen in the audio thread
+		if (_clip_num >= numOfClips()) { return false; }
 		auto sClip = dynamic_cast<SampleClip*>(getClip(_clip_num));
 
 		if (_start > sClip->length())
@@ -188,6 +191,8 @@ gui::TrackView * SampleTrack::createView( gui::TrackContainerView* tcv )
 
 Clip * SampleTrack::createClip(const TimePos & pos)
 {
+	// The base constructor already adds the clip to this track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	auto sClip = new SampleClip(this);
 	sClip->movePosition(pos);
 	return sClip;

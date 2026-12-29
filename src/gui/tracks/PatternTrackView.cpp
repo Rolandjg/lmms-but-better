@@ -93,7 +93,22 @@ PatternTrackView::PatternTrackView(PatternTrack* pt, TrackContainerView* tcv) :
 
 PatternTrackView::~PatternTrackView()
 {
-	getGUI()->patternEditor()->m_editor->removeViewsForPattern(PatternTrack::s_infoMap[m_patternTrack]);
+	removePatternViews();
+}
+
+
+
+
+void PatternTrackView::removePatternViews()
+{
+	// If the track was deleted first (as when a project is closed), its pattern is already gone. The lookup must not
+	// add the dead track to the map again, and later another track may have the same address.
+	const auto it = PatternTrack::s_infoMap.constFind(m_patternTrack);
+	m_patternTrack = nullptr;
+	if (it != PatternTrack::s_infoMap.constEnd())
+	{
+		getGUI()->patternEditor()->m_editor->removeViewsForPattern(it.value());
+	}
 }
 
 
@@ -101,7 +116,7 @@ PatternTrackView::~PatternTrackView()
 
 bool PatternTrackView::close()
 {
-	getGUI()->patternEditor()->m_editor->removeViewsForPattern(PatternTrack::s_infoMap[m_patternTrack]);
+	removePatternViews();
 	return TrackView::close();
 }
 

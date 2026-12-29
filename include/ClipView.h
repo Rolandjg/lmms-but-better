@@ -114,10 +114,12 @@ public:
 	// Method to get a QVector of Clips to be affected by a context menu action
 	QVector<ClipView *> getClickedClips();
 
-	// Methods to remove, copy, cut, paste and mute a QVector of Clip views
+	// Methods to remove, copy, cut, paste, duplicate and mute a QVector of Clip views
 	void copy( QVector<ClipView *> clipvs );
 	void cut( QVector<ClipView *> clipvs );
-	void paste();
+	void paste(bool asInstance = false);
+	//! Append copies right behind the given clips and select them instead
+	void duplicate(QVector<ClipView *> clipvs, bool asInstance = false);
 	// remove and toggleMute are static because they don't depend
 	// being called from a particular Clip view, but can be called anywhere as long
 	// as a valid Clip view list is given, while copy/cut require an instance for
@@ -163,6 +165,9 @@ protected:
 		Cut,
 		Copy,
 		Paste,
+		PasteAsInstance,
+		Duplicate,
+		DuplicateAsInstance,
 		Mute
 	};
 
@@ -255,9 +260,11 @@ protected:
 	//! the Clips.
 	//!
 	//! @param clips The trackContectObjects to save in a DataFile
-	DataFile createClipDataFiles(const QVector<ClipView *> & clips) const;
+	//! @param asInstances Whether MIDI clips should become instances of the originals when dropped
+	DataFile createClipDataFiles(const QVector<ClipView *> & clips, bool asInstances = false) const;
 
-	virtual void paintTextLabel(QString const & text, QPainter & painter);
+	//! @param reservedWidth Space to keep free at the right edge
+	virtual void paintTextLabel(QString const & text, QPainter & painter, int reservedWidth = 0);
 
 	//! Prepare a clip's cache pixmap for painting: clear it and confine painting to the
 	//! clip body at @p body (pixmap coordinates)

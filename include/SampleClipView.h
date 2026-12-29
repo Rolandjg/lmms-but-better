@@ -49,10 +49,17 @@ public:
 	SampleClipView( SampleClip * _clip, TrackView * _tv );
 	~SampleClipView() override;
 
+	//! Let the user pick an audio file to load into @p clip. Returns false if it was cancelled or couldn't be read.
+	static bool replaceSample(SampleClip* clip);
+	//! The tempo in a file name like "drums_128bpm.wav", or 0
+	static double bpmFromName(const QString& name);
+
 public slots:
 	void updateSample();
+	//! Open the clip in the sample editor window
+	void editSample();
 	void reverseSample();
-	//! Dialog for typing fade lengths and the clip gain
+	//! Dialog for typing fade lengths, fade curves and the clip gain
 	void editFadesAndGain();
 	//! Dialog for typing the sample's original and target BPM, then resampling or time-stretching it to match
 	void resampleBpm();
@@ -83,7 +90,7 @@ protected:
 
 private:
 	//! The draggable handles on top of the clip
-	enum class Handle { None, FadeIn, FadeOut, Gain };
+	enum class Handle { None, FadeIn, FadeOut, Gain, FadeInCurve, FadeOutCurve };
 	//! Which clip edge is being dragged during Shift-resampling
 	enum class StretchEdge { None, Left, Right };
 
@@ -91,6 +98,10 @@ private:
 	tick_t slipStepTicks() const;
 	void showSlipOffsetBubble(bool canSlip);
 	QPointF handlePos(Handle handle) const;
+	//! Widths of the fades in pixels as drawn and heard: squeezed to meet when they would overlap
+	std::pair<float, float> fadeWidths() const;
+	//! Whether @p handle is shown at the clip's current size and fade lengths
+	bool handleAvailable(Handle handle) const;
 	Handle handleAt(const QPoint& pos);
 	void showHandleValue(Handle handle);
 	void updateStretchBubble();
@@ -102,6 +113,8 @@ private:
 	bool m_hovered = false;
 	int m_dragStartY = 0;
 	float m_dragStartGainDb = 0.f;
+	float m_dragStartCurve = 0.f;
+	bool m_dragFine = false;
 
 	StretchEdge m_stretchEdge = StretchEdge::None;
 	TimePos m_stretchAnchorPos = 0;
@@ -119,6 +132,7 @@ private:
 
 	SampleClip * m_clip;
 	SampleThumbnail m_sampleThumbnail;
+	std::shared_ptr<const SampleBuffer> m_thumbnailBuffer; //!< what m_sampleThumbnail was made from
 	QPixmap m_paintPixmap;
 	long m_paintPixmapXPosition;
 } ;

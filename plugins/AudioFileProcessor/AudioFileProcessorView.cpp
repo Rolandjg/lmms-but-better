@@ -38,6 +38,7 @@
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTimer>
+#include <cmath>
 #include <functional>
 
 #include "Clipboard.h"
@@ -377,9 +378,9 @@ AudioFileProcessorView::AudioFileProcessorView(Instrument* instrument, QWidget* 
 		static const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 		if (const float frequency = afp->detectRootKey(); frequency > 0.f)
 		{
-			const int key = afp->instrumentTrack()->baseNoteModel()->value();
-			m_status = tr("Detected %1%2 (%3 Hz), set as base note").arg(names[key % 12]).arg(key / 12 - 1)
-				.arg(frequency, 0, 'f', 1);
+			const int key = std::clamp(static_cast<int>(std::lround(69.0 + 12.0 * std::log2(frequency / 440.0))), 0, NumKeys - 1);
+			m_status = (afp->embedded() ? tr("Detected %1%2 (%3 Hz), tuned to its key") : tr("Detected %1%2 (%3 Hz), set as base note"))
+				.arg(names[key % 12]).arg(key / 12 - 1).arg(frequency, 0, 'f', 1);
 		}
 		else { m_status = tr("No clear pitch found"); }
 		update();
@@ -478,7 +479,18 @@ void AudioFileProcessorView::dropEvent(QDropEvent* de)
 	else if (type == QString("clip_%1").arg(static_cast<int>(Track::Type::Sample)))
 	{
 		DataFile dataFile(value.toUtf8());
-		afp->setAudioFile(dataFile.content().firstChild().toElement().attribute("src"));
+		const auto clip = dataFile.content().firstChildElement("clips").firstChildElement("clip")
+			.firstChildElement("sampleclip");
+		if (const auto src = clip.attribute("src"); !src.isEmpty()) { afp->setAudioFile(src); }
+		else if (const int rate = clip.attribute("sample_rate").toInt(); rate > 0 && !clip.attribute("data").isEmpty())
+		{
+			afp->loadSampleBuffer(SampleBuffer::fromBase64(clip.attribute("data"), rate), {});
+		}
+		else
+		{
+			de->ignore();
+			return;
+		}
 	}
 	else
 	{
@@ -516,7 +528,7 @@ void AudioFileProcessorView::paintEvent(QPaintEvent*)
 	const bool hasSample = !file.isEmpty() || sample.sampleSize() > 1;
 	const auto name = !file.isEmpty()
 		? QFileInfo(file).fileName()
-		: (sample.sampleSize() > 1 ? afp->instrumentTrack()->name() : tr("No sample loaded"));
+		: (sample.sampleSize() > 1 ? (afp->embedded() ? afp->displayName() : afp->instrumentTrack()->name()) : tr("No sample loaded"));
 	p.setFont(nameFont);
 	p.setPen(hasSample ? modern::textColor() : modern::dimTextColor());
 	const auto nameMetrics = QFontMetrics(nameFont);
@@ -535,7 +547,7 @@ void AudioFileProcessorView::paintEvent(QPaintEvent*)
 		if (afp->sliceMode())
 		{
 			const auto slices = afp->sliceBoundaries().size() - 1;
-			const int baseNote = afp->instrumentTrack()->baseNote();
+			const int baseNote = afp->rootKey();
 			static const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 			const auto keyName = [](int key) { return QString("%1%2").arg(names[((key % 12) + 12) % 12]).arg(key / 12 - 1); };
 			details += tr(" · keys %1–%2").arg(keyName(baseNote)).arg(keyName(baseNote + static_cast<int>(slices) - 1));

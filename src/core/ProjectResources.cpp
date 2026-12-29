@@ -54,6 +54,7 @@ constexpr auto ResourceAttributes = std::array{
 	ResourceAttribute{"sampleclip", "src", File::Kind::Sample},
 	ResourceAttribute{"audiofileprocessor", "src", File::Kind::Sample},
 	ResourceAttribute{"slicert", "src", File::Kind::Sample},
+	ResourceAttribute{"gophersample", "src", File::Kind::Sample},
 	ResourceAttribute{"patman", "src", File::Kind::Instrument},
 	ResourceAttribute{"sf2player", "src", File::Kind::Instrument},
 	ResourceAttribute{"gigplayer", "src", File::Kind::Instrument},

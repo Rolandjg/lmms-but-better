@@ -69,6 +69,7 @@ static void findIds(const QDomElement& elem, QList<jo_id_t>& idList);
 const DataFile::ResourcesMap DataFile::ELEMENTS_WITH_RESOURCES = {
 { "sampleclip", {"src"} },
 { "audiofileprocessor", {"src"} },
+{ "gophersample", {"src"} },
 };
 
 // Vector with all the upgrade methods

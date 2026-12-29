@@ -993,8 +993,7 @@ void FileBrowserTreeWidget::handleFile(FileItem * f, InstrumentTrack * it)
 		{
 			const QString e = f->extension();
 			Instrument * i = it->instrument();
-			if( i == nullptr ||
-				!i->descriptor()->supportsFileType( e ) )
+			if( i == nullptr || !i->acceptsFile( e ) )
 			{
 				PluginFactory::PluginInfoAndKey piakn =
 					getPluginFactory()->pluginSupportingExtension(e);

@@ -29,6 +29,8 @@
 #include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
+#include <QDomElement>
+#include <QMimeData>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -46,10 +48,13 @@
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
 #include "AutomatableSlider.h"
+#include "Clip.h"
+#include "Clipboard.h"
 #include "ClipView.h"
 #include "ComboBox.h"
 #include "ConfigManager.h"
 #include "CPULoadWidget.h"
+#include "DataFile.h"
 #include "DeprecationHelper.h"
 #include <QPainter>
 #include <QPainterPath>
@@ -67,6 +72,7 @@
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
 #include "TimeLineWidget.h"
+#include "TrackContentWidget.h"
 #include "TrackView.h"
 
 namespace lmms::gui
@@ -670,6 +676,20 @@ void SongEditor::keyPressEvent( QKeyEvent * ke )
 	{
 		selectAllClips( !isShiftPressed );
 	}
+	else if (ke->key() == Qt::Key_C && ke->modifiers() == Qt::ControlModifier)
+	{
+		copyClips();
+	}
+	else if (ke->key() == Qt::Key_V
+		&& (ke->modifiers() & ~Qt::ShiftModifier & ~Qt::KeypadModifier) == Qt::ControlModifier)
+	{
+		pasteClips(isShiftPressed);
+	}
+	else if (ke->key() == Qt::Key_D && ke->modifiers() == Qt::ControlModifier)
+	{
+		const auto clipViews = activeClipViews();
+		if (!clipViews.isEmpty()) { clipViews.first()->duplicate(clipViews); }
+	}
 	else if( ke->key() == Qt::Key_Escape )
 	{
 		selectAllClips( false );
@@ -683,6 +703,102 @@ void SongEditor::keyPressEvent( QKeyEvent * ke )
 		QWidget::keyPressEvent(ke);
 	}
 }
+
+
+
+QVector<ClipView*> SongEditor::activeClipViews()
+{
+	QVector<ClipView*> clipViews;
+	for (selectableObject* object : selectedObjects())
+	{
+		if (auto clipView = dynamic_cast<ClipView*>(object)) { clipViews.append(clipView); }
+	}
+	// Without a selection, use the clip that was clicked last
+	if (clipViews.isEmpty())
+	{
+		if (auto clipView = dynamic_cast<ClipView*>(QApplication::focusWidget()); clipView && isAncestorOf(clipView))
+		{
+			clipViews.append(clipView);
+		}
+	}
+	std::stable_sort(clipViews.begin(), clipViews.end(), [](ClipView* a, ClipView* b)
+	{
+		return Clip::comparePosition(a->getClip(), b->getClip());
+	});
+	return clipViews;
+}
+
+
+
+
+void SongEditor::copyClips()
+{
+	const auto clipViews = activeClipViews();
+	// The first clip is the one that gets pasted at the song position
+	if (!clipViews.isEmpty()) { clipViews.first()->copy(clipViews); }
+}
+
+
+
+
+void SongEditor::pasteClips(bool asInstances)
+{
+	if (!Clipboard::hasFormat(Clipboard::MimeType::StringPair)) { return; }
+	const QMimeData* mimeData = Clipboard::getMimeData();
+	if (!Clipboard::decodeKey(mimeData).startsWith("clip_")) { return; }
+
+	DataFile dataFile(Clipboard::decodeValue(mimeData).toUtf8());
+	const QDomElement metadata = dataFile.content().firstChildElement("copyMetadata");
+
+	// Paste onto the tracks the clips came from, or the focused track if they are from somewhere else
+	TrackView* target = nullptr;
+	const auto& tracks = m_song->tracks();
+	const auto index = metadata.attribute("initialTrackIndex").toUInt();
+	const bool sameContainer = metadata.attribute("trackContainerId").toUInt() == m_song->id() && index < tracks.size();
+	for (TrackView* view : trackViews())
+	{
+		if (sameContainer ? view->getTrack() == tracks[index] : view->isAncestorOf(QApplication::focusWidget()))
+		{
+			target = view;
+			break;
+		}
+	}
+	if (!target) { return; }
+
+	const tick_t sourceStart = metadata.attribute("grabbedClipPos").toInt();
+	tick_t sourceEnd = sourceStart;
+	const QDomElement clips = dataFile.content().firstChildElement("clips");
+	for (auto e = clips.firstChildElement(); !e.isNull(); e = e.nextSiblingElement())
+	{
+		const QDomElement clip = e.firstChildElement();
+		sourceEnd = std::max(sourceEnd, clip.attribute("pos").toInt() + clip.attribute("len").toInt());
+	}
+
+	const tick_t snap = std::max<tick_t>(1, static_cast<tick_t>(TimePos::ticksPerBar() * getSnapSize()));
+	const tick_t halfSnap = snap / 2;
+	// The copies keep their place relative to the grid, so the next free place can be a bit behind the end of a clip
+	const auto freePosition = [&](tick_t end) {
+		return sourceStart + static_cast<tick_t>(std::ceil(static_cast<double>(end - sourceStart) / snap)) * snap;
+	};
+	tick_t position = m_song->getPlayPos(Song::PlayMode::Song).getTicks();
+	// Put the copy behind the original rather than on top of it
+	if (sameContainer && std::abs(position - sourceStart) <= halfSnap) { position = freePosition(sourceEnd); }
+
+	// pasteSelection() expects a mouse position and rounds it down
+	auto content = target->getTrackContentWidget();
+	const TimePos pastePosition(position + halfSnap);
+	if (!content->canPasteSelection(pastePosition, mimeData, true)) { return; }
+	TimePos offset;
+	if (!content->pasteSelection(pastePosition, mimeData, true, asInstances, &offset)) { return; }
+
+	// Move on, so that pasting repeatedly lines up the copies
+	if (const tick_t next = freePosition(sourceEnd + offset); !m_song->isPlaying() && next < MaxSongLength)
+	{
+		m_song->setPlayPos(next, Song::PlayMode::Song);
+		m_song->setPlayPos(next, Song::PlayMode::None);
+	}
+}
+
 
 
 

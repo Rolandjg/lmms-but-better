@@ -25,8 +25,15 @@
 #ifndef LMMS_SAMPLE_CLIP_H
 #define LMMS_SAMPLE_CLIP_H
 
+#include <atomic>
+#include <cmath>
 #include <functional>
+#include <cstdint>
 #include <memory>
+#include <vector>
+
+#include <QTimer>
+
 #include "Clip.h"
 #include "Sample.h"
 
@@ -80,11 +87,74 @@ public:
 	void setStartTimeOffset(const TimePos& startTimeOffset) override;
 	gui::ClipView * createView( gui::TrackView * _tv ) override;
 
-	//! Fade lengths in ticks, measured from the clip's left and right edges
-	TimePos fadeIn() const { return m_fadeIn; }
-	TimePos fadeOut() const { return m_fadeOut; }
-	void setFadeIn(const TimePos& ticks);
-	void setFadeOut(const TimePos& ticks);
+	//! Clips sit on whole ticks, which is too coarse for editing audio. The trims silence a fraction of a tick
+	//! (0 <= trim < 1) at the clip's left and right edge, so a clip can start and end between ticks.
+	double trimStart() const { return m_trimStart; }
+	double trimEnd() const { return m_trimEnd; }
+	void setTrims(double start, double end);
+
+	//! The audible part of the sample in (fractional) ticks from the sample's first frame
+	double contentStart() const { return m_trimStart - startTimeOffset().getTicks(); }
+	double contentEnd() const { return length().getTicks() - startTimeOffset().getTicks() - m_trimEnd; }
+	//! The exact length of the sample in ticks
+	double contentLength() const;
+	//! Change which part of the sample is audible without moving the audio on the timeline
+	void setContentRange(double start, double end);
+	//! Cut the audible part between @p from and @p to out of the clip, leaving a gap on the timeline.
+	//! If both are the same the clip is just split there.
+	//! @return the new clip to the right of the cut, or null if the cut reached an edge (or nothing could be cut)
+	SampleClip* cutContent(double from, double to);
+	//! Play the sample backwards, keeping the same part of it audible
+	void reverse();
+
+	//! What is done to one slice of the sample
+	struct SliceEdit
+	{
+		double speed = 1.;
+		double pitch = 0.; //!< semitones
+		float gain = 1.f;
+		bool reversed = false;
+		bool operator==(const SliceEdit&) const = default;
+	};
+	//! Slices divide the sample inside the clip, so parts of it can be edited while it stays one clip.
+	//! They are applied on top of the untouched audio. Indices and frames are in playback order.
+	//! There are no slices until the first call of slice().
+	int sliceCount() const { return static_cast<int>(m_slices.size()); }
+	//! The sliceCount() + 1 edges of the slices, in frames of sample()
+	std::vector<double> sliceEdges() const;
+	SliceEdit sliceEdit(int index) const;
+	//! Slice the sample at @p frame without changing how it sounds. Returns false if there already is an edge.
+	bool slice(double frame) { return slice(std::vector<double>{frame}); }
+	bool slice(std::vector<double> frames);
+	//! Move the edges of the slices by stretching the audio between them, like warp markers. @p edges replaces
+	//! sliceEdges(). Without @p preservePitch the pitch follows the speed. Returns false if @p edges is not usable.
+	bool warpSlices(const std::vector<double>& edges, bool preservePitch, const std::function<void(float)>& progress = {});
+	//! Replace the edit of a slice. If its length changes, the clip gets longer or shorter by the same amount.
+	void editSlice(int index, SliceEdit edit, const std::function<void(float)>& progress = {});
+	//! Join a slice with the next one, which takes over its edit. Together they stay as long as they were.
+	//! Returns false if they can't be joined because they don't hold adjacent audio.
+	bool joinSlices(int index);
+	//! Remove all slices and what was done to them
+	void clearSlices();
+	//! Whether any slice makes sample() differ from the audio the clip was made from
+	bool hasSliceEffects() const { return m_unslicedBuffer != nullptr; }
+	//! The audio without the slices' edits
+	std::shared_ptr<const SampleBuffer> unslicedBuffer() const { return m_unslicedBuffer ? m_unslicedBuffer : m_sample.buffer(); }
+
+	//! Fade lengths in ticks, measured from the clip's (trimmed) left and right edges
+	TimePos fadeIn() const { return static_cast<tick_t>(std::lround(m_fadeIn)); }
+	TimePos fadeOut() const { return static_cast<tick_t>(std::lround(m_fadeOut)); }
+	double fadeInTicks() const { return m_fadeIn; }
+	double fadeOutTicks() const { return m_fadeOut; }
+	void setFadeIn(const TimePos& ticks) { setFadeInTicks(ticks.getTicks()); }
+	void setFadeOut(const TimePos& ticks) { setFadeOutTicks(ticks.getTicks()); }
+	void setFadeInTicks(double ticks);
+	void setFadeOutTicks(double ticks);
+	//! Fade curvature in [-1, 1]: 0 is equal power, positive bulges towards louder, negative sags towards quieter
+	float fadeInCurve() const { return m_fadeInCurve; }
+	float fadeOutCurve() const { return m_fadeOutCurve; }
+	void setFadeInCurve(float curve);
+	void setFadeOutCurve(float curve);
 
 	//! Clip gain as a linear factor (applied through the sample's amplification)
 	float gain() const { return m_sample.amplification(); }
@@ -94,7 +164,30 @@ public:
 
 	//! Fade gain at @p pos inside a clip of @p length, all in the same unit.
 	//! Overlapping fades are scaled down so they meet instead of overlapping.
-	static float fadeGain(float pos, float length, float fadeIn, float fadeOut);
+	static float fadeGain(float pos, float length, float fadeIn, float fadeOut,
+		float fadeInCurve = 0.f, float fadeOutCurve = 0.f);
+
+	//! Whether envelope() is anything but 1 inside the clip
+	bool hasEnvelope() const { return m_fadeIn > 0. || m_fadeOut > 0. || m_trimStart > 0. || m_trimEnd > 0.; }
+	//! Combined gain of the fades and trims at @p frame, counted from the clip's left edge
+	float envelope(double frame, double framesPerTick) const;
+
+	//! Playback speed (1 = original) and pitch in semitones relative to the original sample
+	double speed() const { return m_resampleRatio / m_stretchRatio; }
+	double pitch() const;
+	//! Set speed and pitch independently of each other, time-stretching only if needed.
+	//! The clip keeps its start position and keeps covering the same part of the sample.
+	void setSpeedAndPitch(double speed, double semitones, const std::function<void(float)>& progress = {});
+
+	//! The tempo of the sample itself if the clip follows the song's tempo, else 0
+	double sampleBpm() const { return m_sampleBpm; }
+	//! Make a sample with a tempo of @p bpm match the song's tempo, now and whenever that changes. The clip then
+	//! keeps its place and length in bars. With 0, the clip stops following and stays as it is.
+	void followTempo(double bpm, const std::function<void(float)>& progress = {});
+	//! Whether any clip still has to be stretched to a changed song tempo. Can be called from any thread.
+	static bool tempoUpdatesPending() { return s_tempoUpdatesPending; }
+	//! Stretch those clips now rather than when the tempo has settled. Only for the GUI thread.
+	static void flushTempoUpdates();
 
 	//! Speed the sample up (or slow it down) by @p factor, changing tempo and pitch together like a turntable,
 	//! or with @p preservePitch, time-stretch it so only the tempo changes.
@@ -134,10 +227,7 @@ public:
 	f_cnt_t liveRecordedFrames() const { return m_liveRecordedFrames; }
 	sample_rate_t liveSampleRate() const { return m_liveSampleRate; }
 
-	SampleClip* clone() override
-	{
-		return new SampleClip(*this);
-	}
+	SampleClip* clone() override;
 
 public slots:
 	void setSampleFile(const QString& sf);
@@ -159,8 +249,12 @@ private:
 	f_cnt_t m_liveRecordedFrames = 0;
 	sample_rate_t m_liveSampleRate = 44100;
 	std::vector<LivePeak> m_livePeaks;
-	TimePos m_fadeIn = 0;
-	TimePos m_fadeOut = 0;
+	double m_fadeIn = 0.;
+	double m_fadeOut = 0.;
+	double m_trimStart = 0.;
+	double m_trimEnd = 0.;
+	float m_fadeInCurve = 0.f;
+	float m_fadeOutCurve = 0.f;
 	//! Accumulated resample factor relative to the sample file's own rate, reapplied when the file is loaded
 	double m_resampleRatio = 1.0;
 	//! Accumulated time-stretch (output length / file length), reapplied when the file is loaded
@@ -187,6 +281,55 @@ private:
 	//! Offer this clip's buffer to cachedBuffer(); does nothing unless it is exactly the file's audio after
 	//! m_stretchRatio and m_resampleRatio
 	void cacheBuffer() const;
+
+	//! Set when the clip follows the song's tempo
+	double m_sampleBpm = 0.;
+	QTimer m_tempoTimer;
+	std::atomic<bool> m_tempoUpdatePending = false;
+	static std::atomic<bool> s_tempoUpdatesPending;
+	//! Not 0 while the audio is being edited. Showing progress processes events, and the clip must not be
+	//! stretched to a new tempo in the middle of that.
+	int m_editDepth = 0;
+
+	//! Change speed and pitch, leaving position and length of the clip in ticks alone
+	void applySpeedAndPitch(double speed, double semitones, const std::function<void(float)>& progress);
+	//! Stretch the sample to the song's tempo soon, when it has settled. Can be called from any thread.
+	void scheduleTempoUpdate();
+	void updateToTempo();
+
+	//! Put the clip on the timeline so it starts on @p position and plays the sample from @p start to @p end (in ticks)
+	void placeContent(tick_t position, double start, double end);
+	//! Adjust the clip after its sample became @p factor times as long
+	void rescaleContent(double factor);
+
+	//! A range of the unsliced buffer. Their order is the one in the sliced buffer.
+	struct Slice
+	{
+		std::int64_t start = 0;
+		std::int64_t end = 0;
+		SliceEdit edit;
+		//! Length after changing the speed
+		std::int64_t length() const;
+		bool operator==(const Slice&) const = default;
+	};
+	std::vector<Slice> m_slices;
+	//! Set while the sample's buffer is the result of renderSlices()
+	std::shared_ptr<const SampleBuffer> m_unslicedBuffer;
+
+	//! Split the slice at @p frame in m_slices, without rendering
+	bool splitSlice(double frame);
+	//! Apply m_slices to the unsliced buffer
+	void renderSlices(const std::function<void(float)>& progress = {});
+	//! Go back to the unsliced buffer, to change what the slices are applied to. Keeps m_slices.
+	void unrenderSlices();
+	//! Fit m_slices to an unsliced buffer that got stretched from @p oldSize frames
+	void rescaleSlices(std::size_t oldSize);
+	//! Swap in another buffer, keeping reverse and gain
+	void swapBuffer(std::shared_ptr<const SampleBuffer> buffer);
+	//! Keep playing the same audio after the slice edges moved from @p oldEdges
+	void followSliceEdges(const std::vector<double>& oldEdges);
+	static std::shared_ptr<const SampleBuffer> renderedSlices(const std::shared_ptr<const SampleBuffer>& source,
+		const std::vector<Slice>& slices, const std::function<void(float)>& progress);
 
 	//! Swap in a copy of the sample's buffer that plays at @p sampleRate, keeping reverse and gain
 	void setSampleRate(sample_rate_t sampleRate);

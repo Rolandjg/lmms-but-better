@@ -659,6 +659,7 @@ QJsonObject describeClip(ScriptApi* api, Clip* clip)
 	{
 		o["note_count"] = static_cast<int>(mc->notes().size());
 		o["auto_resize"] = mc->getAutoResize();
+		if (mc->isInstance()) { o["instance"] = mc->instanceLabel(); }
 		if (clip->getTrack()->trackContainer() == Engine::patternStore())
 		{
 			o["pattern_index"] = clip->getTrack()->getClipNum(clip);
@@ -669,8 +670,10 @@ QJsonObject describeClip(ScriptApi* api, Clip* clip)
 		o["file"] = sc->sampleFile();
 		o["gain"] = sc->gain();
 		o["reversed"] = sc->sample().reversed();
-		o["fade_in"] = toBeats(sc->fadeIn());
-		o["fade_out"] = toBeats(sc->fadeOut());
+		o["fade_in"] = sc->fadeInTicks() / TicksPerBeat;
+		o["fade_out"] = sc->fadeOutTicks() / TicksPerBeat;
+		o["fade_in_curve"] = sc->fadeInCurve();
+		o["fade_out_curve"] = sc->fadeOutCurve();
 		o["sample_length"] = toBeats(sc->sampleLength());
 	}
 	if (auto ac = dynamic_cast<AutomationClip*>(clip))
@@ -1511,7 +1514,7 @@ void ScriptApi::registerClipMethods()
 		return describeClip(this, object<Clip>(this, p, "id", "clip"));
 	});
 
-	add("clip.set", "Set name, start, length, muted, color; sample clips: gain, reversed, fade_in, fade_out, file", [this](const QJsonObject& p) {
+	add("clip.set", "Set name, start, length, muted, color; sample clips: gain, reversed, fade_in, fade_out, fade_in_curve, fade_out_curve (-1 to 1), file", [this](const QJsonObject& p) {
 		auto clip = object<Clip>(this, p, "id", "clip");
 		if (has(p, "name")) { clip->setName(str(p, "name")); }
 		if (has(p, "start")) { clip->movePosition(TimePos(std::max(0, toTicks(num(p, "start"))))); }
@@ -1533,6 +1536,8 @@ void ScriptApi::registerClipMethods()
 			if (has(p, "gain")) { sc->setGain(static_cast<float>(num(p, "gain"))); }
 			if (has(p, "fade_in")) { sc->setFadeIn(TimePos(toTicks(num(p, "fade_in")))); }
 			if (has(p, "fade_out")) { sc->setFadeOut(TimePos(toTicks(num(p, "fade_out")))); }
+			if (has(p, "fade_in_curve")) { sc->setFadeInCurve(static_cast<float>(num(p, "fade_in_curve"))); }
+			if (has(p, "fade_out_curve")) { sc->setFadeOutCurve(static_cast<float>(num(p, "fade_out_curve"))); }
 			if (has(p, "reversed") && sc->sample().reversed() != flag(p, "reversed", false))
 			{
 				sc->sample().setReversed(flag(p, "reversed", false));

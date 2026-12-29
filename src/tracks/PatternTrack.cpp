@@ -148,6 +148,8 @@ gui::TrackView* PatternTrack::createView(gui::TrackContainerView* tcv)
 
 Clip* PatternTrack::createClip(const TimePos & pos)
 {
+	// The base constructor already adds the clip to this track, so keep the audio thread out until it is complete
+	const auto guard = Engine::audioEngine()->requestChangesGuard();
 	auto pc = new PatternClip(this);
 	pc->movePosition(pos);
 	return pc;

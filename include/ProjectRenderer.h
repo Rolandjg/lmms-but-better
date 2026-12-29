@@ -26,6 +26,7 @@
 #define LMMS_PROJECT_RENDERER_H
 
 #include <atomic>
+#include <span>
 
 #include "AudioFileDevice.h"
 #include "AudioEngine.h"
@@ -100,6 +101,8 @@ signals:
 
 private:
 	void run() override;
+	//! Render a period, making sure that clips following the tempo are in time
+	std::span<const SampleFrame> renderPeriod();
 
 	AudioFileDevice * m_fileDev;
 	TimePos m_begin;
@@ -108,6 +111,7 @@ private:
 	std::atomic<int> m_progress;
 	std::atomic<bool> m_abort;
 	bool m_renderTail = false;
+	f_cnt_t m_framesSinceTempoUpdate = 0;
 	QString m_error;
 
 } ;

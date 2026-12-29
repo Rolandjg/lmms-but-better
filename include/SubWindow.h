@@ -32,6 +32,7 @@
 
 #include "lmms_export.h"
 
+class QAction;
 class QLabel;
 class QPushButton;
 class QWidget;
@@ -71,6 +72,8 @@ public:
 	void setDetachable(bool on);
 	bool isDetached() const;
 	void setDetached(bool on);
+	//! Whether the window is kept below the other windows in the workspace
+	bool staysOnBottom() const;
 
 	// TODO Needed to update the title bar when replacing instruments.
 	// Update works automatically if QMdiSubWindows are used.
@@ -79,6 +82,8 @@ public:
 public slots:
 	void detach();
 	void attach();
+	//! Keeps the window below the others, even when it gets activated. Replaces "Stay on Top" if that was set.
+	void setStaysOnBottom(bool on);
 	void setVisible(bool visible) override;
 
 protected:
@@ -111,6 +116,9 @@ protected:
 	// TODO: @param event
 	void changeEvent(QEvent* event) override;
 
+	//! Restores the stacking order of windows that stay on the bottom whenever a window is raised or lowered
+	bool event(QEvent* event) override;
+
 	void showEvent(QShowEvent* e) override;
 
 	//! @brief Override of QMdiSubWindow's event filter.
@@ -130,6 +138,8 @@ private:
 	QPushButton * m_maximizeBtn;
 	QPushButton * m_restoreBtn;
 	QPushButton* m_detachBtn;
+	QAction* m_stayOnTopAction = nullptr; //!< Created by Qt
+	QAction* m_stayOnBottomAction = nullptr;
 	QBrush m_activeColor;
 	QColor m_textShadowColor;
 	QColor m_borderColor;
@@ -153,6 +163,14 @@ private:
 	//! At next we calculate the width of the title label and call elideText() for adding
 	//! the window title to m_windowTitle (which is a QLabel)
 	void adjustTitleBar();
+
+	//! Whether there's room for our title bar. Maximized windows keep theirs with LmmsStyle, while other styles may
+	//! have Qt move the window controls to the main window's menu bar.
+	bool hasTitleBar() const;
+
+	void addStayOnBottomAction();
+	//! Moves the windows that stay on the bottom back below all others
+	void lowerBottomWindows();
 
 	//! Handles hovering and dragging the window's edges to resize it. Qt's own frame handling only shows the resize
 	//! cursor over the thin frame itself, while a press just inside it could still resize the window. This filter

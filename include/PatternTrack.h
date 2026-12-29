@@ -64,7 +64,8 @@ public:
 
 	int patternIndex()
 	{
-		return s_infoMap[this];
+		// Not operator[], which would add a track that is being deleted again
+		return s_infoMap.value(this, 0);
 	}
 
 	bool automationDisabled( Track * _track )

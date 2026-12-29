@@ -91,16 +91,7 @@ void PatternEditor::cloneSteps()
 
 void PatternEditor::removeSteps()
 {
-	const TrackContainer::TrackList& tl = model()->tracks();
-
-	for (const auto& track : tl)
-	{
-		if (track->type() == Track::Type::Instrument)
-		{
-			auto p = static_cast<MidiClip*>(track->getClip(m_ps->currentPattern()));
-			p->removeSteps();
-		}
-	}
+	for (MidiClip* clip : clipsWithOwnSteps()) { clip->removeSteps(); }
 	updateMaxSteps();
 }
 
@@ -253,23 +244,27 @@ void PatternEditor::updateMaxSteps()
 
 void PatternEditor::makeSteps( bool clone )
 {
-	const TrackContainer::TrackList& tl = model()->tracks();
-
-	for (const auto& track : tl)
+	for (MidiClip* clip : clipsWithOwnSteps())
 	{
-		if (track->type() == Track::Type::Instrument)
-		{
-			auto p = static_cast<MidiClip*>(track->getClip(m_ps->currentPattern()));
-			if( clone )
-			{
-				p->cloneSteps();
-			} else
-			{
-				p->addSteps();
-			}
-		}
+		if (clone) { clip->cloneSteps(); }
+		else { clip->addSteps(); }
 	}
 	updateMaxSteps();
+}
+
+
+std::vector<MidiClip*> PatternEditor::clipsWithOwnSteps() const
+{
+	std::vector<MidiClip*> clips;
+	for (Track* track : model()->tracks())
+	{
+		if (track->type() != Track::Type::Instrument) { continue; }
+		auto clip = static_cast<MidiClip*>(track->getClip(m_ps->currentPattern()));
+		const bool shared = std::any_of(clips.begin(), clips.end(),
+			[clip](const MidiClip* other) { return other->sharesNotesWith(clip); });
+		if (!shared) { clips.push_back(clip); }
+	}
+	return clips;
 }
 
 // Creates a clone of the current pattern track with the same content, but no clips in the song editor

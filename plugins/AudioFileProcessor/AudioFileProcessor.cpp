@@ -196,6 +196,9 @@ AudioFileProcessor::AudioFileProcessor( InstrumentTrack * _instrument_track ) :
 		connect(model, &Model::dataChanged, this, &AudioFileProcessor::scheduleSlicing);
 	}
 
+	// The mode decides whether there are slices on the keys
+	connect(&m_modeModel, &Model::dataChanged, this, &AudioFileProcessor::slicesChanged);
+
 	pointChanged();
 }
 
@@ -253,7 +256,7 @@ void AudioFileProcessor::playNote( NotePlayHandle * _n,
 		{
 			// Each key from the base note upwards plays the next slice
 			const auto bounds = sliceBoundaries();
-			const int index = _n->key() - instrumentTrack()->baseNote();
+			const int index = _n->key() - rootKey();
 			if (index < 0 || index + 1 >= static_cast<int>(bounds.size())) { state->silent = true; }
 			else
 			{
@@ -284,7 +287,7 @@ void AudioFileProcessor::playNote( NotePlayHandle * _n,
 
 	// Transpose and fine tune act on top of the played key. Slices keep their original pitch.
 	const double tuning = std::exp2(m_transposeModel.value() / 12.0 + m_tuneModel.value() / 1200.0);
-	const double ratio = slicing ? 1.0 / tuning : DefaultBaseFreq / (_n->frequency() * tuning);
+	const double ratio = slicing ? 1.0 / tuning : rootFrequency() / (_n->frequency() * tuning);
 
 	if (!_n->isFinished() && !state->silent
 		&& sample.play(_working_buffer + offset, &state->playback, frames, loop, ratio))
@@ -336,6 +339,9 @@ void AudioFileProcessor::playNote( NotePlayHandle * _n,
 	else
 	{
 		zeroSampleFrames(_working_buffer, frames + offset);
+		// The release of one-shot notes is only an upper bound, so don't keep notes around that are silent or
+		// have reached the end of the sample
+		if (state->silent || loop == Sample::Loop::Off) { _n->endRelease(); }
 	}
 
 	if (m_stutterModel.value() && !slicing)
@@ -534,6 +540,58 @@ QString AudioFileProcessor::nodeName() const
 
 
 
+QString AudioFileProcessor::fullDisplayName() const
+{
+	return embedded() ? QString("%1 > %2").arg(Instrument::fullDisplayName(), displayName()) : Instrument::fullDisplayName();
+}
+
+
+
+
+void AudioFileProcessor::setRootKey(int key)
+{
+	if (m_rootKey.exchange(key, std::memory_order_relaxed) != key) { emit dataChanged(); }
+}
+
+
+
+
+void AudioFileProcessor::unload()
+{
+	Engine::audioEngine()->requestChangeInModel();
+	m_sourceBuffer.reset();
+	m_warpedFrames = {};
+	m_warpedRatio = 0.0;
+	m_slices.clear();
+	m_sample = Sample();
+	m_nextPlayStartPoint = 0;
+	m_nextPlayBackwards = false;
+	Engine::audioEngine()->doneChangeInModel();
+	emit sampleUpdated();
+	emit slicesChanged();
+}
+
+
+
+
+int AudioFileProcessor::rootKey() const
+{
+	const int key = m_rootKey.load(std::memory_order_relaxed);
+	return key >= 0 ? key : instrumentTrack()->baseNote();
+}
+
+
+
+
+float AudioFileProcessor::rootFrequency() const
+{
+	if (!embedded()) { return DefaultBaseFreq; }
+	return DefaultBaseFreq * std::exp2((rootKey() - instrumentTrack()->baseNoteModel()->value()) / static_cast<float>(KeysPerOctave));
+}
+
+
+
+
 auto AudioFileProcessor::beatLen(NotePlayHandle* note) const -> f_cnt_t
 {
 	// If we can play indefinitely, use the default beat note duration
@@ -543,13 +601,13 @@ auto AudioFileProcessor::beatLen(NotePlayHandle* note) const -> f_cnt_t
 	if (sliceMode())
 	{
 		const auto bounds = sliceBoundaries();
-		const int index = note->key() - instrumentTrack()->baseNote();
+		const int index = note->key() - rootKey();
 		if (index < 0 || index + 1 >= static_cast<int>(bounds.size())) { return 0; }
 		return static_cast<f_cnt_t>((bounds[index + 1] - bounds[index]) * sampleRateRatio);
 	}
 
 	// Otherwise, use the remaining sample duration
-	const auto baseFreq = instrumentTrack()->baseFreq();
+	const auto baseFreq = embedded() ? rootFrequency() : instrumentTrack()->baseFreq();
 	const auto freqFactor = baseFreq / note->frequency()
 		* Engine::audioEngine()->outputSampleRate()
 		/ Engine::audioEngine()->baseSampleRate();
@@ -572,8 +630,9 @@ gui::PluginView* AudioFileProcessor::instantiateView( QWidget * _parent )
 
 void AudioFileProcessor::setAudioFile(const QString& _audio_file, bool _rename)
 {
+	if (embedded()) { setDisplayName(PathUtil::cleanName(_audio_file)); }
 	// is current channel-name equal to previous-filename??
-	if( _rename &&
+	else if( _rename &&
 		( instrumentTrack()->name() ==
 			QFileInfo(m_sample.sampleFile()).fileName() ||
 				m_sample.sampleFile().isEmpty()))
@@ -613,7 +672,8 @@ bool AudioFileProcessor::loadSampleBuffer(std::shared_ptr<const SampleBuffer> bu
 {
 	if (!buffer || buffer->empty()) { return false; }
 
-	if (!name.isEmpty() &&
+	if (embedded()) { setDisplayName(name); }
+	else if (!name.isEmpty() &&
 		(instrumentTrack()->name() == QFileInfo(m_sample.sampleFile()).fileName()
 			|| m_sample.sampleFile().isEmpty()
 			|| instrumentTrack()->name() == tr("AudioFileProcessor")))
@@ -855,7 +915,7 @@ void AudioFileProcessor::copySlicesAsNotes() const
 	{
 		const auto begin = static_cast<int>(std::round((bounds[i] - bounds.front()) * toOutput / framesPerTick));
 		const auto end = static_cast<int>(std::round((bounds[i + 1] - bounds.front()) * toOutput / framesPerTick));
-		Note note(TimePos(std::max(1, end - begin)), TimePos(begin), instrumentTrack()->baseNote() + static_cast<int>(i));
+		Note note(TimePos(std::max(1, end - begin)), TimePos(begin), rootKey() + static_cast<int>(i));
 		note.saveState(dataFile, noteList);
 	}
 	copyString(dataFile.toString(), MimeType::Default);
@@ -941,9 +1001,17 @@ float AudioFileProcessor::detectRootKey()
 	// remaining cents with the fine tune
 	const double key = 69.0 + 12.0 * std::log2(frequency / 440.0);
 	const int rounded = static_cast<int>(std::lround(key));
-	instrumentTrack()->baseNoteModel()->setValue(std::clamp(rounded, 0, NumKeys - 1));
 	m_tuneModel.setValue(static_cast<float>(std::round((rounded - key) * 100.0)));
-	m_transposeModel.setValue(0.f);
+	if (embedded())
+	{
+		// The root key is given, so tune the sample to it instead
+		m_transposeModel.setValue(static_cast<float>(rootKey() - rounded));
+	}
+	else
+	{
+		instrumentTrack()->baseNoteModel()->setValue(std::clamp(rounded, 0, NumKeys - 1));
+		m_transposeModel.setValue(0.f);
+	}
 	Engine::getSong()->setModified();
 	return frequency;
 }

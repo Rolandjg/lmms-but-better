@@ -117,7 +117,10 @@ public:
 
 	//! @overload
 	//! Overloaded method to make it possible to call this method without a Drag&Drop event
-	bool pasteSelection(TimePos clipPos, const QMimeData* md, bool skipSafetyCheck = false);
+	//! @param asInstances Whether to link pasted MIDI clips to the clips they were copied from
+	//! @param pastedOffset Receives how far from the copied clips the new ones are
+	bool pasteSelection(TimePos clipPos, const QMimeData* md, bool skipSafetyCheck = false, bool asInstances = false,
+		TimePos* pastedOffset = nullptr);
 
 	//! @brief Return the end position of the trackContentWidget in Bars.
 	//! @param posStart The starting position of the Widget (from getPosition())
@@ -166,7 +169,8 @@ public slots:
 protected:
 	enum class ContextMenuAction
 	{
-		Paste
+		Paste,
+		PasteAsInstance
 	};
 
 	void contextMenuEvent( QContextMenuEvent * cme ) override;

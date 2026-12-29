@@ -144,16 +144,8 @@ void FileDialog::clearSelection()
 	view->clearSelection();
 }
 
-QString FileDialog::openAudioFile(const QString& previousFile)
+static QStringList audioNameFilters()
 {
-	auto openFileDialog = FileDialog(nullptr, tr("Open audio file"));
-	auto dir = !previousFile.isEmpty() ? QFileInfo(PathUtil::toAbsolute(previousFile)).absolutePath() : ConfigManager::inst()->userSamplesDir();
-
-	// change dir to position of previously opened file
-	openFileDialog.setDirectory(dir);
-	openFileDialog.setFileMode(QFileDialog::ExistingFiles);
-
-	// set filters
 	auto fileTypes = QStringList{};
 	auto allFileTypes = QStringList{};
 	auto nameFilters = QStringList{};
@@ -164,15 +156,38 @@ QString FileDialog::openAudioFile(const QString& previousFile)
 		const auto name = QString::fromStdString(audioType.name);
 		const auto extension = QString::fromStdString(audioType.extension);
 		const auto displayExtension = QString{"*.%1"}.arg(extension);
-		fileTypes.append(QString{"%1 (%2)"}.arg(tr("%1 files").arg(name), displayExtension));
+		fileTypes.append(QString{"%1 (%2)"}.arg(FileDialog::tr("%1 files").arg(name), displayExtension));
 		allFileTypes.append(displayExtension);
 	}
 
-	nameFilters.append(QString{"%1 (%2)"}.arg(tr("All audio files"), allFileTypes.join(" ")));
+	nameFilters.append(QString{"%1 (%2)"}.arg(FileDialog::tr("All audio files"), allFileTypes.join(" ")));
 	nameFilters.append(fileTypes);
-	nameFilters.append(QString("%1 (*)").arg(tr("Other files")));
+	nameFilters.append(QString("%1 (*)").arg(FileDialog::tr("Other files")));
+	return nameFilters;
+}
 
-	openFileDialog.setNameFilters(nameFilters);
+QStringList FileDialog::openAudioFiles(const QString& directory)
+{
+	auto openFileDialog = FileDialog(nullptr, tr("Open audio files"));
+	openFileDialog.setDirectory(directory.isEmpty() ? ConfigManager::inst()->userSamplesDir() : directory);
+	openFileDialog.setFileMode(QFileDialog::ExistingFiles);
+	openFileDialog.setNameFilters(audioNameFilters());
+	if (openFileDialog.exec() != QDialog::Accepted) { return {}; }
+
+	auto files = QStringList{};
+	for (const auto& file : openFileDialog.selectedFiles()) { files.append(PathUtil::toShortestRelative(file)); }
+	return files;
+}
+
+QString FileDialog::openAudioFile(const QString& previousFile)
+{
+	auto openFileDialog = FileDialog(nullptr, tr("Open audio file"));
+	auto dir = !previousFile.isEmpty() ? QFileInfo(PathUtil::toAbsolute(previousFile)).absolutePath() : ConfigManager::inst()->userSamplesDir();
+
+	// change dir to position of previously opened file
+	openFileDialog.setDirectory(dir);
+	openFileDialog.setFileMode(QFileDialog::ExistingFiles);
+	openFileDialog.setNameFilters(audioNameFilters());
 
 	if (!previousFile.isEmpty())
 	{

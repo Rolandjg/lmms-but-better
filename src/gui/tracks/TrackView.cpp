@@ -42,6 +42,7 @@
 #include "Engine.h"
 #include "FadeButton.h"
 #include "InlineAutomationOverlay.h"
+#include "MidiClip.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
 #include "Track.h"
@@ -205,6 +206,7 @@ bool TrackView::handleTrackReplaceDrop(QDropEvent* de, bool /*droppedOnLabel*/)
 		// DataFile which does the rest for us...
 		DataFile dataFile( value.toUtf8() );
 		Engine::audioEngine()->requestChangeInModel();
+		MidiClip::DuplicationScope duplicationScope;
 		m_track->restoreState( dataFile.content().firstChild().toElement() );
 		Engine::audioEngine()->doneChangeInModel();
 		de->accept();

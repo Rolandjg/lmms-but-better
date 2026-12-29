@@ -254,10 +254,7 @@ public:
 	static int quantization() { return s_quantization; }
 	static void setQuantization(int q) { s_quantization = q; }
 
-	AutomationClip* clone() override
-	{
-		return new AutomationClip(*this);
-	}
+	AutomationClip* clone() override;
 
 	void clearObjects() { m_objects.clear(); }
 

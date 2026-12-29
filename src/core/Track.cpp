@@ -38,6 +38,7 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "MidiClip.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "SampleTrack.h"
@@ -140,6 +141,8 @@ Track * Track::create( Type tt, TrackContainer * tc )
 Track * Track::create( const QDomElement & element, TrackContainer * tc )
 {
 	Engine::audioEngine()->requestChangeInModel();
+	// A duplicated track must not stay linked to the original
+	MidiClip::DuplicationScope duplicationScope;
 
 	Track * t = create(
 		static_cast<Type>( element.attribute( "type" ).toInt() ),
@@ -369,6 +372,7 @@ void Track::removeClip( Clip * clip )
 	}
 	if( removed )
 	{
+		clip->removedFromTrack();
 		if( Engine::getSong() )
 		{
 			Engine::getSong()->updateLength();

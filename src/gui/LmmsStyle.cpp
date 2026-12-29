@@ -273,6 +273,17 @@ int LmmsStyle::pixelMetric( PixelMetric _metric, const QStyleOption * _option,
 }
 
 
+int LmmsStyle::styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+	QStyleHintReturn* returnData) const
+{
+	// Maximized subwindows keep their own title bar. Qt would otherwise move their buttons to the main window's
+	// menu bar, where they get lost with a native menu bar (macOS) and there's no detach button.
+	if (hint == QStyle::SH_Workspace_FillSpaceOnMaximize) { return 1; }
+
+	return QProxyStyle::styleHint(hint, option, widget, returnData);
+}
+
+
 QImage LmmsStyle::colorizeXpm( const char * const * xpm, const QBrush& fill ) const
 {
 	QImage arrowXpm( xpm );

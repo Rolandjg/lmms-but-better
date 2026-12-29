@@ -258,6 +258,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	// QLayout::addWidget() uses QWidgetItemV2 with size hint caching
 	vlayout->insertItem(1, new QWidgetItem(m_tabWidget));
 	vlayout->addWidget( m_pianoView );
+	connect(m_tabWidget, &TabWidget::activeTabChanged, this, &InstrumentTrackWindow::updatePianoVisibility);
 	setModel( _itv->model() );
 
 	QMdiSubWindow* subWin = getGUI()->mainWindow()->addWindowedWidget( this );
@@ -481,7 +482,7 @@ void InstrumentTrackWindow::updateInstrumentView()
 		m_track->dataChanged(); // Get the text on the trackButton to change
 
 		adjustTabSize(m_instrumentView);
-		m_pianoView->setVisible(m_track->m_instrument->hasNoteInput());
+		updatePianoVisibility();
 		// adjust window size
 		layout()->invalidate();
 		resize(sizeHint());
@@ -538,6 +539,7 @@ void InstrumentTrackWindow::focusInEvent( QFocusEvent* )
 	if(m_pianoView->isVisible()) {
 		m_pianoView->setFocus();
 	}
+	else if (instrumentHasKeyboard()) { m_instrumentView->setFocus(); }
 }
 
 
@@ -588,7 +590,7 @@ void InstrumentTrackWindow::dropEvent( QDropEvent* event )
 		const QString ext = FileItem::extension( value );
 		Instrument * i = m_track->instrument();
 
-		if( !i || !i->descriptor()->supportsFileType( ext ) )
+		if( !i || !i->acceptsFile( ext ) )
 		{
 			PluginFactory::PluginInfoAndKey piakn =
 				getPluginFactory()->pluginSupportingExtension(ext);
@@ -740,8 +742,20 @@ void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 	// "-1" :
 	// in "TabWidget::addTab", under "Position tab's window", the widget is
 	// moved up by 1 pixel
-	w->resize(width() - 4, height() - 180);
+	const int keyboardHeight = w == m_instrumentView && instrumentHasKeyboard() ? PIANO_HEIGHT : 0;
+	w->resize(width() - 4, height() - 180 + keyboardHeight);
 	w->update();
+}
+
+bool InstrumentTrackWindow::instrumentHasKeyboard() const
+{
+	return m_instrumentView && m_instrumentView->hasOwnKeyboard();
+}
+
+void InstrumentTrackWindow::updatePianoVisibility()
+{
+	const bool replaced = instrumentHasKeyboard() && m_tabWidget->activeTab() == 0;
+	m_pianoView->setVisible(m_track->instrument() && m_track->instrument()->hasNoteInput() && !replaced);
 }
 
 QMdiSubWindow* InstrumentTrackWindow::findSubWindowInParents()
@@ -774,9 +788,8 @@ void InstrumentTrackWindow::updateSubWindow()
 
 		if (instrumentViewResizable)
 		{
-			// TODO As of writing SlicerT is the only resizable instrument. Is this code specific to SlicerT?
 			// TODO Expand extraSpace in terms of specific widget sizes or replace with QLayout::setSizeConstraint.
-			const auto extraSpace = QSize(12, 208);
+			const auto extraSpace = QSize(12, instrumentHasKeyboard() ? 208 - PIANO_HEIGHT : 208);
 			setMaximumSize(m_instrumentView->maximumSize() + extraSpace);
 			setMinimumSize(m_instrumentView->minimumSize() + extraSpace);
 		}

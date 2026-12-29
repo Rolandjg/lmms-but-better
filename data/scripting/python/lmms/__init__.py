@@ -734,6 +734,10 @@ class SampleClip(Clip):
     reversed = property(lambda self: self._get("reversed"), lambda self, v: self._set(reversed=v))
     fade_in = property(lambda self: self._get("fade_in"), lambda self, v: self._set(fade_in=v), doc="Beats")
     fade_out = property(lambda self: self._get("fade_out"), lambda self, v: self._set(fade_out=v), doc="Beats")
+    fade_in_curve = property(lambda self: self._get("fade_in_curve"), lambda self, v: self._set(fade_in_curve=v),
+        doc="-1 (concave) to 1 (convex), 0 = equal power")
+    fade_out_curve = property(lambda self: self._get("fade_out_curve"), lambda self, v: self._set(fade_out_curve=v),
+        doc="-1 (concave) to 1 (convex), 0 = equal power")
 
     @property
     def sample_length(self):

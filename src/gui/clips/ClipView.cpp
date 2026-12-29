@@ -31,6 +31,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProgressDialog>
+#include <QUuid>
 
 #include "AutomationClip.h"
 #include "Clipboard.h"
@@ -43,9 +44,11 @@
 #include "InlineAutomationOverlay.h"
 #include "KeyboardShortcuts.h"
 #include "lmms_math.h"
+#include "MidiClip.h"
 #include "MidiClipView.h"
 #include "PatternClip.h"
 #include "PatternStore.h"
+#include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "Song.h"
 #include "SongEditor.h"
@@ -403,6 +406,18 @@ void ClipView::dropEvent( QDropEvent * de )
 	DataFile dataFile( value.toUtf8() );
 	TimePos pos = m_clip->startPosition();
 	QDomElement clips = dataFile.content().firstChildElement("clips");
+
+	const auto midiClip = dynamic_cast<MidiClip*>(m_clip);
+	const bool asInstance = midiClip
+		&& dataFile.content().firstChildElement("copyMetadata").attribute("asInstances").toInt();
+	JournalGroup journalGroup(Engine::projectJournal());
+	m_clip->addJournalCheckPoint();
+	if (asInstance)
+	{
+		// The source may become an instance, too
+		const auto source = MidiClip::findInstanceSource(clips.firstChildElement());
+		if (source && source != midiClip) { source->addJournalCheckPoint(); }
+	}
 	// A sample clip may get time-stretched while it is restored, which can take a while
 	QProgressDialog progress(tr("Pasting clip…"), QString(), 0, 1000, this);
 	progress.setWindowModality(Qt::ApplicationModal);
@@ -412,6 +427,7 @@ void ClipView::dropEvent( QDropEvent * de )
 	SampleClip::setLoadProgress({});
 	progress.reset();
 	m_clip->movePosition( pos );
+	if (asInstance) { midiClip->makeInstanceOfCopied(clips.firstChildElement()); }
 	AutomationClip::resolveAllIDs();
 	de->accept();
 }
@@ -443,12 +459,13 @@ void ClipView::updateCursor(QMouseEvent * me)
 
 
 DataFile ClipView::createClipDataFiles(
-    				const QVector<ClipView *> & clipViews) const
+				const QVector<ClipView *> & clipViews, bool asInstances) const
 {
 	Track * t = m_trackView->getTrack();
 	TrackContainer * tc = t->trackContainer();
 	DataFile dataFile( DataFile::Type::DragNDropData );
 	QDomElement clipParent = dataFile.createElement("clips");
+	const QString newFamilyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 
 	for (const auto& clipView : clipViews)
 	{
@@ -462,6 +479,7 @@ DataFile ClipView::createClipDataFiles(
 		clipElement.setAttribute( "trackType", static_cast<int>(clipTrack->type()) );
 		clipElement.setAttribute( "trackName", clipTrack->name() );
 		clipView->m_clip->saveState(dataFile, clipElement);
+		if (auto midiClip = dynamic_cast<MidiClip*>(clipView->m_clip)) { midiClip->saveInstanceSource(clipElement, newFamilyId); }
 		clipParent.appendChild( clipElement );
 	}
 
@@ -483,13 +501,14 @@ DataFile ClipView::createClipDataFiles(
 	metadata.setAttribute( "trackContainerId", tc->id() );
 	// grabbedClipPos is the pos of the bar containing the Clip we grabbed
 	metadata.setAttribute( "grabbedClipPos", m_clip->startPosition() );
+	metadata.setAttribute("asInstances", asInstances);
 
 	dataFile.content().appendChild( metadata );
 
 	return dataFile;
 }
 
-void ClipView::paintTextLabel(QString const & text, QPainter & painter)
+void ClipView::paintTextLabel(QString const & text, QPainter & painter, int reservedWidth)
 {
 	if (text.trimmed() == "")
 	{
@@ -506,7 +525,7 @@ void ClipView::paintTextLabel(QString const & text, QPainter & painter)
 	const int textLeft = BORDER_WIDTH + 3;
 
 	QFontMetrics fontMetrics(labelFont);
-	QString elidedClipName = fontMetrics.elidedText(text, Qt::ElideMiddle, width() - 2 * textLeft);
+	QString elidedClipName = fontMetrics.elidedText(text, Qt::ElideMiddle, width() - 2 * textLeft - reservedWidth);
 
 	if (elidedClipName.length() < 2)
 	{
@@ -664,6 +683,10 @@ void ClipView::mousePressEvent( QMouseEvent * me )
 			if (m_action == Action::Move || m_action == Action::MoveSelection)
 			{
 				hint = tr("Press <%1> and drag to make a copy.").arg(UI_COPY_KEY);
+				if (dynamic_cast<MidiClip*>(m_clip))
+				{
+					hint += "\n" + tr("Press <Shift> and <%1> and drag to make an instance.").arg(UI_COPY_KEY);
+				}
 			}
 			else if (m_action == Action::Split)
 			{
@@ -745,7 +768,8 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 			m_action = Action::None;
 
 			// Write the Clips to the DataFile for copying
-			DataFile dataFile = createClipDataFiles( clipViews );
+			// With shift, MIDI clips are dropped as instances
+			DataFile dataFile = createClipDataFiles(clipViews, me->modifiers() & Qt::ShiftModifier);
 
 			// TODO -- thumbnail for all selected
 			QPixmap thumbnail = grab(QRect(0, 0, std::min(width(), 512), height())).scaled(
@@ -891,6 +915,9 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 			TimePos positionOffset = m_clip->startPosition() - t;
 			if (m_clip->length() + positionOffset >= 1)
 			{
+				// Only the left edge moves, so a right edge between two ticks has to stay there
+				auto sClip = dynamic_cast<SampleClip*>(m_clip);
+				const double trimEnd = sClip ? sClip->trimEnd() : 0.;
 				m_clip->movePosition(t);
 				m_clip->changeLength(m_clip->length() + positionOffset);
 				if (pClip)
@@ -909,6 +936,7 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 				{
 					m_clip->setStartTimeOffset(m_clip->startTimeOffset() + positionOffset);
 				}
+				if (sClip) { sClip->setTrims(sClip->trimStart(), trimEnd); }
 				m_clip->setAutoResize(false);
 			}
 		}
@@ -1030,6 +1058,30 @@ void ClipView::contextMenuEvent( QContextMenuEvent * cme )
 		tr( "Paste" ),
 		[this](){ contextMenuAction( ContextMenuAction::Paste ); } );
 
+	if (dynamic_cast<MidiClip*>(m_clip))
+	{
+		contextMenu.addAction(
+			embed::getIcon("edit_paste"),
+			tr("Paste as instance (%1+Shift+V)").arg(UI_CTRL_KEY),
+			[this](){ contextMenuAction(ContextMenuAction::PasteAsInstance); });
+	}
+
+	if (!fixedClips())
+	{
+		contextMenu.addAction(
+			embed::getIcon("step_btn_duplicate"),
+			(individualClip ? tr("Duplicate (%1+D)") : tr("Duplicate selection (%1+D)")).arg(UI_CTRL_KEY),
+			[this](){ contextMenuAction(ContextMenuAction::Duplicate); });
+
+		if (dynamic_cast<MidiClip*>(m_clip))
+		{
+			contextMenu.addAction(
+				embed::getIcon("step_btn_duplicate"),
+				individualClip ? tr("Duplicate as instance") : tr("Duplicate selection as instances"),
+				[this](){ contextMenuAction(ContextMenuAction::DuplicateAsInstance); });
+		}
+	}
+
 	contextMenu.addSeparator();
 
 	contextMenu.addAction(
@@ -1087,6 +1139,15 @@ void ClipView::contextMenuAction( ContextMenuAction action )
 			break;
 		case ContextMenuAction::Paste:
 			paste();
+			break;
+		case ContextMenuAction::PasteAsInstance:
+			paste(true);
+			break;
+		case ContextMenuAction::Duplicate:
+			duplicate(active);
+			break;
+		case ContextMenuAction::DuplicateAsInstance:
+			duplicate(active, true);
 			break;
 		case ContextMenuAction::Mute:
 			toggleMute( active );
@@ -1148,7 +1209,7 @@ void ClipView::cut( QVector<ClipView *> clipvs )
 	remove( clipvs );
 }
 
-void ClipView::paste()
+void ClipView::paste(bool asInstance)
 {
 	// For getMimeData()
 	using namespace Clipboard;
@@ -1158,11 +1219,72 @@ void ClipView::paste()
 
 	TrackContentWidget *tcw = getTrackView()->getTrackContentWidget();
 
-	if( tcw->pasteSelection( clipPos, getMimeData() ) )
+	JournalGroup journalGroup(Engine::projectJournal());
+	if (tcw->pasteSelection(clipPos, getMimeData(), false, asInstance))
 	{
 		// If we succeed on the paste we delete the Clip we pasted on
 		remove();
 	}
+}
+
+void ClipView::duplicate(QVector<ClipView *> clipvs, bool asInstance)
+{
+	clipvs.erase(std::remove_if(clipvs.begin(), clipvs.end(),
+		[](ClipView* clipv) { return !clipv->getClip() || clipv->fixedClips(); }), clipvs.end());
+	if (clipvs.isEmpty()) { return; }
+
+	tick_t start = MaxSongLength;
+	tick_t end = 0;
+	std::set<Track*> tracks;
+	for (ClipView* clipv : clipvs)
+	{
+		const Clip* clip = clipv->getClip();
+		start = std::min<tick_t>(start, clip->startPosition());
+		end = std::max<tick_t>(end, clip->endPosition());
+		tracks.insert(clip->getTrack());
+	}
+	// The copies keep their distances and begin where the last original ends
+	const tick_t offset = end - start;
+	if (end + offset > MaxSongLength) { return; }
+
+	JournalGroup journalGroup(Engine::projectJournal());
+	for (Track* track : tracks) { track->addJournalCheckPoint(); }
+
+	std::vector<std::pair<TrackView*, Clip*>> copies;
+	{
+		// Nobody should hear the copies before they are in place
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		if (asInstance)
+		{
+			// Clips that are duplicated together end up in the same family
+			std::vector<MidiClip*> newInstances;
+			for (ClipView* clipv : clipvs)
+			{
+				auto midiClip = dynamic_cast<MidiClip*>(clipv->getClip());
+				if (midiClip && !midiClip->isInstance()) { newInstances.push_back(midiClip); }
+			}
+			if (!newInstances.empty()) { MidiClip::startNewFamily(newInstances); }
+		}
+		for (ClipView* clipv : clipvs)
+		{
+			Clip* copy = clipv->getClip()->clone();
+			copy->movePosition(clipv->getClip()->startPosition() + offset);
+			if (auto midiClip = dynamic_cast<MidiClip*>(clipv->getClip()); midiClip && asInstance)
+			{
+				static_cast<MidiClip*>(copy)->makeInstanceOf(midiClip);
+			}
+			copies.emplace_back(clipv->getTrackView(), copy);
+		}
+	}
+
+	// Select the copies right away, so that duplicating again continues from them
+	getGUI()->songEditor()->m_editor->selectAllClips(false);
+	for (const auto& [trackView, copy] : copies)
+	{
+		copy->selectViewOnCreate(true);
+		trackView->createClipView(copy);
+	}
+	Engine::getSong()->setModified();
 }
 
 void ClipView::toggleMute( QVector<ClipView *> clipvs )
@@ -1363,6 +1485,14 @@ bool ClipView::splitClip(const TimePos pos)
 	JournallingGuard trackGuard(m_clip->getTrack(), false);
 
 	auto rightClip = m_clip->clone();
+	// Both halves of an instance still show the notes of the family
+	if (auto original = dynamic_cast<MidiClip*>(m_clip); original && original->isInstance())
+	{
+		static_cast<MidiClip*>(rightClip)->makeInstanceOf(original);
+	}
+
+	auto originalSample = dynamic_cast<SampleClip*>(m_clip);
+	const double trimEnd = originalSample ? originalSample->trimEnd() : 0.;
 
 	m_clip->changeLength(splitPos - m_initialClipPos);
 	m_clip->setAutoResize(false);
@@ -1376,7 +1506,10 @@ bool ClipView::splitClip(const TimePos pos)
 	if (auto left = dynamic_cast<SampleClip*>(m_clip), right = dynamic_cast<SampleClip*>(rightClip); left && right)
 	{
 		left->setFadeOut(0);
+		left->setFadeOutCurve(0.f);
 		right->setFadeIn(0);
+		right->setFadeInCurve(0.f);
+		right->setTrims(0., trimEnd);
 	}
 
 	return true;
